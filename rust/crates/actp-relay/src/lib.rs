@@ -479,6 +479,18 @@ impl Relay {
             .map_or(tls::Kind::Invalid, |t| t.kind(chain))
     }
 
+    /// Why `chain` is refused under `require_ml_dsa`, naming the setting,
+    /// when it is (by the TLS setup in force).
+    pub(crate) fn not_ml_dsa(&self, chain: &[CertificateDer<'static>]) -> Option<String> {
+        self.inner
+            .tls
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .and_then(|t| t.not_ml_dsa(chain))
+            .map(|why| tls::classical_refusal(&why))
+    }
+
     /// Whether `caller` is blocked in the configuration in force.
     pub(crate) fn caller_blocked(&self, caller: &str) -> bool {
         self.config().blocked_callers.iter().any(|b| b == caller)
@@ -498,6 +510,8 @@ impl Relay {
         for (cut, caller, chain) in sessions {
             if self.caller_blocked(&caller) {
                 cut.cut("caller_blocked");
+            } else if self.kind(&chain) == tls::Kind::Classical {
+                cut.cut("caller_not_ml_dsa");
             } else if !self.caller_chain_valid(&chain) {
                 cut.cut("caller_certificate_invalid");
             }
@@ -517,6 +531,8 @@ impl Relay {
             .filter_map(|(name, id, chain)| {
                 if cfg.blocked_machines.contains(&name) {
                     Some((name, id, "blocked"))
+                } else if self.kind(&chain) == tls::Kind::Classical {
+                    Some((name, id, "not_ml_dsa"))
                 } else if !self.chain_valid(&chain) {
                     Some((name, id, "certificate_invalid"))
                 } else if !chain.first().is_some_and(|l| self.key_matches(&name, l)) {
@@ -677,6 +693,12 @@ impl Relay {
                         refused("the certificate is not valid now"),
                         refused("the certificate is not valid now"),
                     ),
+                    (tls::Kind::Classical, _) => {
+                        let why = relay.not_ml_dsa(&chain).unwrap_or_else(|| {
+                            tls::classical_refusal("the certificate is not ML-DSA")
+                        });
+                        (refused(&why), refused(&why))
+                    }
                     _ => (None, None),
                 };
                 // A machine that proved itself, with the key its name is
@@ -1300,8 +1322,10 @@ impl Relay {
             let der = b64.decode(c).map_err(|_| "rekey_certificate_invalid")?;
             chain.push(CertificateDer::from(der));
         }
-        if self.kind(&chain) != tls::Kind::Device {
-            return Err("rekey_certificate_invalid");
+        match self.kind(&chain) {
+            tls::Kind::Device => {}
+            tls::Kind::Classical => return Err("rekey_certificate_not_ml_dsa"),
+            _ => return Err("rekey_certificate_invalid"),
         }
         let cfg = self.config();
         if tls::machine_name(&chain[0], cfg.machine_name).as_deref() != Ok(machine) {
@@ -1707,12 +1731,18 @@ impl Drop for MachineSlot {
     }
 }
 
-/// Says so when a new key may take a pinned name on time alone.
+/// Says so when a new key may take a pinned name on time alone, and when
+/// only ML-DSA certificates are taken.
 fn warn_renewal_window(cfg: &Config) {
     if cfg.machine_key_renewal_days > 0 {
         tracing::warn!(
             days = cfg.machine_key_renewal_days,
             "machine_key_renewal_days is above 0: in the last days of a machine's pinned certificate, any newer certificate for its name takes it without the old key's proof; key continuity (POST /relay/v1/rekey) needs no window"
+        );
+    }
+    if cfg.require_ml_dsa {
+        tracing::info!(
+            "require_ml_dsa is on: only device and caller certificates that are ML-DSA throughout are taken"
         );
     }
 }

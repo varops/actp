@@ -80,6 +80,14 @@ pub struct Config {
     /// renewal without that proof (at most 90; warned about at start).
     #[serde(default = "default_key_renewal_days")]
     pub machine_key_renewal_days: u64,
+    /// Off by default: device and caller certificates of every key type
+    /// (Ed25519, ECDSA, RSA, ML-DSA) are taken, so a fleet can rotate to
+    /// ML-DSA one machine at a time. On, once every device and caller has
+    /// rotated: a certificate that is not ML-DSA throughout (its key, and
+    /// every signature up to its root) is refused, and machines still on
+    /// one are cut off at the reload that turns it on.
+    #[serde(default)]
+    pub require_ml_dsa: bool,
     /// Device connections held at once per machine, before any becomes a
     /// stream (64).
     #[serde(default = "default_max_connections_per_machine")]

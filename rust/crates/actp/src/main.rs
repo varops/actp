@@ -205,7 +205,7 @@ async fn cmd_bridge(args: &[String]) -> Result<(), Exit> {
             "device-crl",
             "machine-name",
         ],
-        &["yes", "no", "no-device-crl"],
+        &["yes", "no", "no-device-crl", "require-ml-dsa"],
     )?;
     if !f.rest.is_empty() {
         let prompt = f.get("p").or(f.get("prompt")).unwrap_or("");
@@ -322,7 +322,7 @@ async fn cmd_bridge(args: &[String]) -> Result<(), Exit> {
                 ));
             }
             Some(
-                actp_client::RelayRoute::from_files(
+                actp_client::RelayRoute::from_files_with(
                     machine,
                     &need("relay-cert")?,
                     &need("relay-key")?,
@@ -330,6 +330,9 @@ async fn cmd_bridge(args: &[String]) -> Result<(), Exit> {
                     &need("device-ca")?,
                     &crls,
                     which,
+                    // Once every device has rotated to ML-DSA: refuse a
+                    // machine certificate that is not ML-DSA throughout.
+                    f.get("require-ml-dsa") == Some("true"),
                 )
                 .map_err(fail)?,
             )

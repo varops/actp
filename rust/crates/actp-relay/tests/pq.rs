@@ -3,9 +3,9 @@
 //! Every TLS configuration ACTP ships, client and server, follows its
 //! hop's default while `ACROPOLIS_TLS_KEX` is unset (X25519MLKEM768 only
 //! between ACTP programs, X25519MLKEM768 first at the edge); real
-//! handshakes between them agree on it; and the
-//! device and caller certificates in use (Ed25519, ECDSA P-256 and P-384,
-//! RSA) still log in and still prove a machine end to end.
+//! handshakes between them agree on it; and the device and caller
+//! certificates (ML-DSA-65, Ed25519, ECDSA P-256 and P-384, RSA) all log
+//! in and prove a machine end to end.
 
 mod common;
 
@@ -55,6 +55,7 @@ fn keys() -> Vec<KeyPair> {
         KeyPair::generate_for(&PKCS_ED25519).unwrap(),
         KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap(),
         KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap(),
+        KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap(),
         KeyPair::from_pem_and_sign_algo(
             include_str!("fixtures/rsa-2048-test.key"),
             &rcgen::PKCS_RSA_SHA256,

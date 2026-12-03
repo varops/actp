@@ -133,6 +133,21 @@ pub fn client_config(
     which: MachineName,
     machine: &str,
 ) -> Result<Arc<rustls::ClientConfig>, String> {
+    client_config_with(device_roots, device_crls, which, machine, false)
+}
+
+/// [`client_config`], and with `require_ml_dsa` (the caller's
+/// `--require-ml-dsa`) a machine certificate that is not ML-DSA throughout
+/// ([`crate::pki::not_ml_dsa`]: its key, and every signature up to the
+/// device root) fails the handshake, the error naming the setting. Off,
+/// Ed25519, ECDSA, RSA and ML-DSA device certificates are all accepted.
+pub fn client_config_with(
+    device_roots: &[CertificateDer<'_>],
+    device_crls: &[CertificateRevocationListDer<'_>],
+    which: MachineName,
+    machine: &str,
+    require_ml_dsa: bool,
+) -> Result<Arc<rustls::ClientConfig>, String> {
     if !valid_machine_name(machine) {
         return Err(format!("{machine:?} is not a valid machine address"));
     }
@@ -161,6 +176,7 @@ pub fn client_config(
         which,
         machine: machine.to_string(),
         algorithms: provider.signature_verification_algorithms,
+        require_ml_dsa,
     });
     let mut cc = rustls::ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
@@ -186,7 +202,30 @@ struct MachineVerifier {
     which: MachineName,
     machine: String,
     algorithms: WebPkiSupportedAlgorithms,
+    require_ml_dsa: bool,
 }
+
+/// The error for a machine certificate refused under `--require-ml-dsa`.
+/// Its `Debug` is its message too: rustls shows this error with `{:?}`.
+struct NotMlDsa(String);
+
+impl std::fmt::Debug for NotMlDsa {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
+}
+
+impl std::fmt::Display for NotMlDsa {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the machine's device certificate is refused under --require-ml-dsa: {}",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for NotMlDsa {}
 
 fn invalid(e: CertificateError) -> rustls::Error {
     rustls::Error::InvalidCertificate(e)
@@ -241,9 +280,20 @@ impl ServerCertVerifier for MachineVerifier {
             })
         })?;
         match machine_name(end_entity, self.which) {
-            Ok(name) if name == self.machine => Ok(ServerCertVerified::assertion()),
-            _ => Err(invalid(CertificateError::NotValidForName)),
+            Ok(name) if name == self.machine => {}
+            _ => return Err(invalid(CertificateError::NotValidForName)),
         }
+        if self.require_ml_dsa {
+            let chain: Vec<CertificateDer<'_>> = std::iter::once(end_entity.clone())
+                .chain(intermediates.iter().cloned())
+                .collect();
+            if let Some(why) = crate::pki::not_ml_dsa(&chain) {
+                return Err(invalid(CertificateError::Other(rustls::OtherError(
+                    Arc::new(NotMlDsa(why)),
+                ))));
+            }
+        }
+        Ok(ServerCertVerified::assertion())
     }
 
     fn verify_tls12_signature(

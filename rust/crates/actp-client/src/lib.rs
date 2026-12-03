@@ -105,6 +105,32 @@ impl RelayRoute {
         device_crls: &[std::path::PathBuf],
         which: actp_proto::e2e::MachineName,
     ) -> Result<RelayRoute, String> {
+        Self::from_files_with(
+            machine,
+            caller_cert,
+            caller_key,
+            relay_ca,
+            device_ca,
+            device_crls,
+            which,
+            false,
+        )
+    }
+
+    /// [`RelayRoute::from_files`], and with `require_ml_dsa` a machine
+    /// certificate that is not ML-DSA throughout is refused
+    /// ([`actp_proto::e2e::client_config_with`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_files_with(
+        machine: &str,
+        caller_cert: &std::path::Path,
+        caller_key: &std::path::Path,
+        relay_ca: Option<&std::path::Path>,
+        device_ca: &std::path::Path,
+        device_crls: &[std::path::PathBuf],
+        which: actp_proto::e2e::MachineName,
+        require_ml_dsa: bool,
+    ) -> Result<RelayRoute, String> {
         use rustls::pki_types::pem::PemObject;
         use rustls::pki_types::{CertificateDer, CertificateRevocationListDer, PrivateKeyDer};
         let certs = |p: &std::path::Path| -> Result<Vec<CertificateDer<'static>>, String> {
@@ -157,7 +183,13 @@ impl RelayRoute {
                     crls.push(CertificateRevocationListDer::from(bytes));
                 }
             }
-            actp_proto::e2e::client_config(&certs(&device_ca)?, &crls, which, &machine_name)
+            actp_proto::e2e::client_config_with(
+                &certs(&device_ca)?,
+                &crls,
+                which,
+                &machine_name,
+                require_ml_dsa,
+            )
         });
         Ok(RelayRoute {
             machine: machine.to_string(),
