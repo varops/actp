@@ -974,10 +974,13 @@ async fn a_revoked_classical_certificate_is_refused_as_revoked() {
     }
     .await
     .unwrap_err();
-    assert!(
-        format!("{refused:?}").contains("CertificateRevoked"),
-        "{refused:?}"
-    );
+    // The relay's alert says why; on Windows the connection is often reset
+    // before the alert is read, so there only the refusal is certain.
+    let said = format!("{refused:?}");
+    assert!(!said.contains("require_ml_dsa"), "{said}");
+    if !cfg!(windows) {
+        assert!(said.contains("CertificateRevoked"), "{said}");
+    }
     // Not revoked, only classical: the setting is the reason.
     reload(&env, &pki, &format!("{}require_ml_dsa: true\n", crls(&[])));
     let (_, body) = get_as(&pki, env.port, &old, MACHINE_ROUTE).await;
