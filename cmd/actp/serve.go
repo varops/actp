@@ -23,6 +23,7 @@ import (
 	"github.com/varops/actp/internal/installer"
 	"github.com/varops/actp/internal/logfile"
 	"github.com/varops/actp/internal/server"
+	"github.com/varops/actp/internal/tlspolicy"
 	"github.com/varops/actp/internal/tunnel"
 )
 
@@ -145,6 +146,9 @@ func (h *host) startServer() (bool, error) {
 		return false, err
 	}
 	httpSrv := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	if sc.TLSCert != "" {
+		httpSrv.TLSConfig = tlspolicy.ServerConfig(h.log)
+	}
 	go func() {
 		h.log.Info("actp server listening", "addr", sc.Listen, "version", version, "agents", len(sc.Agents))
 		var err error
@@ -199,9 +203,11 @@ func (h *host) startServer() (bool, error) {
 // checkPublicURL asks the public URL for /health every 30 s, so the dashboard
 // can say whether the tunnel really reaches this server.
 func checkPublicURL(ctx context.Context, log *slog.Logger, srv *server.Server, url string) {
+	p, _ := tlspolicy.Current()
 	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{
-		Proxy:       http.ProxyFromEnvironment,
-		DialContext: dialViaPublicDNS,
+		Proxy:           http.ProxyFromEnvironment,
+		DialContext:     dialViaPublicDNS,
+		TLSClientConfig: p.Apply(nil),
 	}}
 	// A new quick tunnel takes 10-60 s to appear in DNS. Asking too early makes
 	// caches remember "no such host", so wait before the first check.
@@ -388,6 +394,16 @@ func runHost(parent context.Context, opts hostOptions) error {
 		}
 	}
 	h := &host{log: slog.New(slog.NewTextHandler(logOut, nil)), configPath: opts.configPath, ctx: ctx, stop: stop, errs: make(chan error, 1), adjust: opts.adjust, baseEnv: opts.baseEnv}
+	kex, err := tlspolicy.Current()
+	if err != nil {
+		return err
+	}
+	set := "unset"
+	if tlspolicy.IsSet() {
+		set = string(kex)
+	}
+	// Every hop of the Go build is an edge hop (see internal/tlspolicy).
+	h.log.Info("tls.policy", "setting", tlspolicy.Setting, "set", set, "edge", string(kex))
 	if _, err := h.startServer(); err != nil {
 		return err
 	}

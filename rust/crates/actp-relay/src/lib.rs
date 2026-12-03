@@ -642,7 +642,7 @@ impl Relay {
                 {
                     Ok(Ok(s)) => s,
                     Ok(Err(e)) => {
-                        tracing::debug!(%remote, error = %e, "TLS handshake failed");
+                        tracing::debug!(%remote, error = %actp_proto::tls::describe(actp_proto::tls::Hop::Edge, &e), "TLS handshake failed");
                         return;
                     }
                     Err(_) => return,

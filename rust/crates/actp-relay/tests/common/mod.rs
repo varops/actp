@@ -282,11 +282,13 @@ impl Pki {
             roots.add(c.unwrap()).unwrap();
         }
         Arc::new(
-            rustls::ClientConfig::builder_with_provider(actp_proto::tls::provider())
-                .with_safe_default_protocol_versions()
-                .unwrap()
-                .with_root_certificates(roots)
-                .with_no_client_auth(),
+            rustls::ClientConfig::builder_with_provider(actp_proto::tls::provider(
+                actp_proto::tls::Hop::Actp,
+            ))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
         )
     }
 }

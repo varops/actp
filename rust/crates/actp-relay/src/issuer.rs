@@ -129,10 +129,39 @@ fn bad(what: &str) -> io::Error {
     io::Error::other(format!("issuer: {what}"))
 }
 
-impl Issuer {
-    /// The issuer from its section, under `limits` (kept by the relay
-    /// across reloads).
-    pub fn from_config(cfg: &config::Issuer, limits: Arc<Limits>) -> io::Result<Issuer> {
+/// The issuer as an upstream for `actp-relay tls-check`, reached with the
+/// TLS configuration the relay forwards with (or listed as plain http).
+pub fn tls_check_target(cfg: &config::Issuer) -> io::Result<actp_proto::tls::Upstream> {
+    let t = Target::from_config(cfg)?;
+    Ok(match t.tls {
+        Some(config) => actp_proto::tls::Upstream::Tls {
+            what: "issuer".into(),
+            hop: actp_proto::tls::Hop::Edge,
+            host: t.connect_host,
+            port: t.port,
+            config,
+        },
+        None => actp_proto::tls::Upstream::PlainHttp {
+            what: "issuer".into(),
+            hop: actp_proto::tls::Hop::Edge,
+            host: t.connect_host,
+            port: t.port,
+        },
+    })
+}
+
+/// Where the issuer is and how to reach it, from its url and ca.
+struct Target {
+    https: bool,
+    host: String,
+    connect_host: String,
+    port: u16,
+    prefix: String,
+    tls: Option<Arc<rustls::ClientConfig>>,
+}
+
+impl Target {
+    fn from_config(cfg: &config::Issuer) -> io::Result<Target> {
         let uri: Uri = cfg.url.parse().map_err(|e| bad(&format!("url: {e}")))?;
         let host = uri
             .host()
@@ -178,16 +207,41 @@ impl Issuer {
             if roots.is_empty() {
                 return Err(bad("ca: no certificate in the file"));
             }
-            let mut tls = rustls::ClientConfig::builder_with_provider(actp_proto::tls::provider())
-                .with_safe_default_protocol_versions()
-                .map_err(io::Error::other)?
-                .with_root_certificates(roots)
-                .with_no_client_auth();
+            let mut tls = rustls::ClientConfig::builder_with_provider(actp_proto::tls::provider(
+                actp_proto::tls::Hop::Edge,
+            ))
+            .with_safe_default_protocol_versions()
+            .map_err(io::Error::other)?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
             tls.alpn_protocols = vec![b"http/1.1".to_vec()];
             Some(Arc::new(tls))
         } else {
             None
         };
+        Ok(Target {
+            https,
+            host,
+            connect_host,
+            port,
+            prefix,
+            tls,
+        })
+    }
+}
+
+impl Issuer {
+    /// The issuer from its section, under `limits` (kept by the relay
+    /// across reloads).
+    pub fn from_config(cfg: &config::Issuer, limits: Arc<Limits>) -> io::Result<Issuer> {
+        let Target {
+            https,
+            host,
+            connect_host,
+            port,
+            prefix,
+            tls,
+        } = Target::from_config(cfg)?;
         let mut headers = Vec::new();
         for (name, value) in &cfg.headers {
             let name: HeaderName = name
@@ -299,7 +353,10 @@ impl Issuer {
                     .map_err(io::Error::other)?;
                 let stream = tokio_rustls::TlsConnector::from(tls.clone())
                     .connect(name, tcp)
-                    .await?;
+                    .await
+                    .map_err(|e| {
+                        io::Error::other(actp_proto::tls::describe(actp_proto::tls::Hop::Edge, &e))
+                    })?;
                 send_on(TokioIo::new(stream), req).await?
             }
             None => send_on(TokioIo::new(tcp), req).await?,

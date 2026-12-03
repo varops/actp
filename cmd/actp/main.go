@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/varops/actp/internal/config"
+	"github.com/varops/actp/internal/tlspolicy"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -42,6 +43,10 @@ Usage:
   actp doctor [--config FILE]
   actp container                         run in the Docker image (see "actp container -h")
   actp version
+
+Environment:
+  ACROPOLIS_TLS_KEX   pq-only: post-quantum key exchange only, TLS 1.3 only
+                      prefer-pq (the default here): post-quantum first, classical fallback
 `
 
 func main() {
@@ -68,6 +73,14 @@ func run(args []string) error {
 		}
 		fmt.Print(usage)
 		return exitError(2)
+	}
+	switch args[0] {
+	case "version", "--version", "-v", "help", "-h", "--help":
+	default:
+		// An unknown key exchange setting refuses to start, never a default.
+		if _, err := tlspolicy.Current(); err != nil {
+			return err
+		}
 	}
 	switch cmd, rest := args[0], args[1:]; cmd {
 	case "serve":

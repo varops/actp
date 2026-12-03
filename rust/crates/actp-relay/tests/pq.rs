@@ -1,7 +1,9 @@
 //! Post-quantum key exchange on every hop ([`actp_proto::tls`]).
 //!
-//! Every TLS configuration ACTP ships, client and server, offers the hybrid
-//! X25519MLKEM768 first; real handshakes between them agree on it; and the
+//! Every TLS configuration ACTP ships, client and server, follows its
+//! hop's default while `ACROPOLIS_TLS_KEX` is unset (X25519MLKEM768 only
+//! between ACTP programs, X25519MLKEM768 first at the edge); real
+//! handshakes between them agree on it; and the
 //! device and caller certificates in use (Ed25519, ECDSA P-256 and P-384,
 //! RSA) still log in and still prove a machine end to end.
 
@@ -10,6 +12,7 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use actp_proto::tls::Hop;
 use common::*;
 use rcgen::{
     CertificateParams, DnType, ExtendedKeyUsagePurpose, Issuer, KeyPair, PKCS_ECDSA_P256_SHA256,
@@ -19,7 +22,23 @@ use rustls::NamedGroup;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 
-fn first_group(provider: &rustls::crypto::CryptoProvider) -> NamedGroup {
+/// The provider's first group, after checking it follows the policy of
+/// `hop` (tests run without the setting): an ACTP hop gets X25519MLKEM768
+/// only over TLS 1.3, an edge hop X25519MLKEM768 first with the classical
+/// groups after it.
+fn first_group_on(hop: Hop, provider: &rustls::crypto::CryptoProvider) -> NamedGroup {
+    if std::env::var_os(actp_proto::tls::SETTING).is_none() {
+        let groups: Vec<NamedGroup> = provider.kx_groups.iter().map(|g| g.name()).collect();
+        match hop {
+            Hop::Actp => {
+                assert_eq!(groups, [NamedGroup::X25519MLKEM768]);
+                for s in &provider.cipher_suites {
+                    assert_eq!(s.version().version, rustls::ProtocolVersion::TLSv1_3);
+                }
+            }
+            Hop::Edge => assert!(groups.contains(&NamedGroup::X25519), "{groups:?}"),
+        }
+    }
     provider.kx_groups[0].name()
 }
 
@@ -94,7 +113,7 @@ async fn relay_handshake(port: u16, tls: Arc<rustls::ClientConfig>) -> NamedGrou
 }
 
 #[test]
-fn every_shipped_config_offers_post_quantum_first() {
+fn every_shipped_config_follows_the_policy() {
     let dir = scratch("pq-configs");
     let pki = Pki::new(&dir);
     let laptop = pki.device("laptop-a", None);
@@ -103,20 +122,29 @@ fn every_shipped_config_offers_post_quantum_first() {
     // The relay's WSS: its server side, a machine's and a caller's client side.
     let cfg = actp_relay::config::Config::parse(&relay_yaml(&pki, &dir, "")).unwrap();
     let relay = actp_relay::tls::server_config(&cfg).unwrap();
-    assert_eq!(first_group(relay.config.crypto_provider()), pq);
+    assert_eq!(
+        first_group_on(Hop::Edge, relay.config.crypto_provider()),
+        pq
+    );
     let machine = actp_server::relay::client_tls(&machine_relay(&pki, &laptop)).unwrap();
-    assert_eq!(first_group(machine.crypto_provider()), pq);
+    assert_eq!(first_group_on(Hop::Actp, machine.crypto_provider()), pq);
     let route = pki.route("laptop-a");
-    assert_eq!(first_group(route.relay_tls.crypto_provider()), pq);
+    assert_eq!(
+        first_group_on(Hop::Actp, route.relay_tls.crypto_provider()),
+        pq
+    );
 
     // End to end, caller to machine, inside the relayed stream.
-    assert_eq!(first_group(route.machine_tls.crypto_provider()), pq);
+    assert_eq!(
+        first_group_on(Hop::Actp, route.machine_tls.crypto_provider()),
+        pq
+    );
     let e2e = actp_proto::e2e::server_config(
         pem_certs(&laptop.0),
         PrivateKeyDer::from_pem_file(&laptop.1).unwrap(),
     )
     .unwrap();
-    assert_eq!(first_group(e2e.crypto_provider()), pq);
+    assert_eq!(first_group_on(Hop::Actp, e2e.crypto_provider()), pq);
 
     // The server's own HTTPS, and the client's TLS to a server directly.
     let https = actp_server::http::tls_config_from_pem(
@@ -124,10 +152,24 @@ fn every_shipped_config_offers_post_quantum_first() {
         &pki.dir.join("relay.key").to_string_lossy(),
     )
     .unwrap();
-    assert_eq!(first_group(https.crypto_provider()), pq);
+    assert_eq!(first_group_on(Hop::Edge, https.crypto_provider()), pq);
     let direct = actp_client::default_tls().unwrap();
-    assert_eq!(first_group(direct.crypto_provider()), pq);
-    // The relay's issuer client: see the unit test in src/issuer.rs.
+    assert_eq!(first_group_on(Hop::Edge, direct.crypto_provider()), pq);
+    // The relay's issuer client, as `actp-relay tls-check` reaches it.
+    let issuer = actp_relay::config::Issuer {
+        url: "https://127.0.0.1:8443".into(),
+        ca: Some(pki.dir.join("relay-ca.pem")),
+        headers: Default::default(),
+        paths: vec!["/v1/x".into()],
+        rate: actp_relay::config::Rate::default(),
+        timeout_seconds: 5,
+    };
+    match actp_relay::issuer::tls_check_target(&issuer).unwrap() {
+        actp_proto::tls::Upstream::Tls { config, .. } => {
+            assert_eq!(first_group_on(Hop::Edge, config.crypto_provider()), pq)
+        }
+        actp_proto::tls::Upstream::PlainHttp { .. } => panic!("https issuer listed as plain"),
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

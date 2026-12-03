@@ -188,6 +188,7 @@ For fleets of laptops, the Rust build can run without listening at all: each mac
 | Tunnel "not reachable yet" | Wait a minute. If it lasts, see `~/.actp/logs/cloudflared.log`. |
 | "no such host" after a while | Your computer cached "not found": `sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder` on macOS. |
 | An agent shows `auth_required` | Log that agent in on the server machine (for example `claude /login`). |
+| An error naming `ACROPOLIS_TLS_KEX` | The other side, or TLS inspection on your network, has no post-quantum key exchange. Unset `ACROPOLIS_TLS_KEX`, or set it to `prefer-pq`, on this side (see Security). In relay mode, `actp tls-check` shows what the relay negotiates. |
 | Something else | `~/.actp/logs/actp.log` (the app) and `actp doctor`. |
 
 A quick check that a server answers:
@@ -205,6 +206,7 @@ It should print `{"ok":true}`.
 - Tokens are stored as hashes on the server and in the OS keychain on clients. They never go on a command line.
 - On a desktop, the dashboard only listens on `127.0.0.1` and only opens through a one-time link. In Docker it asks for a password instead.
 - The dashboard terminal is a shell on the agent machine. It is off on desktops unless you set `dashboard: {terminal: true}` in the config.
+- **Post-quantum key exchange.** Every TLS connection actp opens or accepts offers the hybrid X25519MLKEM768 first, so traffic recorded today cannot be decrypted later with a quantum computer. `ACROPOLIS_TLS_KEX` decides what else is allowed. Unset, connections with actp at both ends (in the Rust build's relay mode: machines and callers to the relay, and the end-to-end TLS between them) use X25519MLKEM768 only, over TLS 1.3 only; everything that may face someone else's software (a server's own HTTPS with `tls_cert`, health checks and curl, a TLS proxy in front of a server, the bridge's and `actp agents`' server URLs, the relay's listener and its issuer) also takes the classical key exchanges, so nothing is stranded. `ACROPOLIS_TLS_KEX=pq-only` makes every hop post-quantum only; `prefer-pq` lets every hop fall back. Any other value refuses to start. Under `pq-only`, a plain `http://` server URL to a host that is not loopback (a saved remote, `actp <agent>@http://…`, `actp agents`) is refused too, naming the setting and the URL, since it has no key exchange at all; otherwise it is allowed with a warning. Loopback (`localhost`, 127.0.0.0/8, ::1) is always allowed. A redirect from `https://` to `http://` is never followed. See [`docs/relay.md`](docs/relay.md), "Key exchange". The cloudflared download from GitHub keeps Go's defaults: GitHub has no post-quantum key exchange yet, and it is not an actp connection.
 
 ## Commands
 

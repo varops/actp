@@ -329,7 +329,12 @@ impl RelayOps {
         let tls = tokio_rustls::TlsConnector::from(self.tls.clone())
             .connect(name, tcp)
             .await
-            .map_err(|e| other("TLS failed with", &e))?;
+            .map_err(|e| {
+                other(
+                    "TLS failed with",
+                    &actp_proto::tls::describe(actp_proto::tls::Hop::Actp, &e),
+                )
+            })?;
         let (mut sender, conn) =
             hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(tls))
                 .await

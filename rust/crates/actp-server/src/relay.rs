@@ -164,13 +164,40 @@ pub(crate) fn client_tls_with(
     }
     // TLS 1.3 only, as at the relay: the device certificate is not sent in
     // the clear.
-    let cfg = rustls::ClientConfig::builder_with_provider(actp_proto::tls::provider())
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(io::Error::other)?
-        .with_root_certificates(roots)
-        .with_client_auth_cert(certs, key)
-        .map_err(io::Error::other)?;
+    let cfg = rustls::ClientConfig::builder_with_provider(actp_proto::tls::provider(
+        actp_proto::tls::Hop::Actp,
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .map_err(io::Error::other)?
+    .with_root_certificates(roots)
+    .with_client_auth_cert(certs, key)
+    .map_err(io::Error::other)?;
     Ok(Arc::new(cfg))
+}
+
+/// The relay as an upstream for `actp tls-check`: its host and port from
+/// the url, reached with [`client_tls`] (the device certificate included).
+pub fn tls_check_target(relay: &config::Relay) -> io::Result<actp_proto::tls::Upstream> {
+    let uri: http::Uri = relay
+        .url
+        .parse()
+        .map_err(|e| io::Error::other(format!("relay url: {e}")))?;
+    if uri.scheme_str() != Some("wss") {
+        return Err(io::Error::other("the relay url must start with wss://"));
+    }
+    let host = uri
+        .host()
+        .ok_or_else(|| io::Error::other("relay url needs a host"))?
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_string();
+    Ok(actp_proto::tls::Upstream::Tls {
+        what: "relay".into(),
+        hop: actp_proto::tls::Hop::Actp,
+        port: uri.port_u16().unwrap_or(443),
+        host,
+        config: client_tls(relay)?,
+    })
 }
 
 pub(crate) fn device_chain(
@@ -252,7 +279,7 @@ async fn dial(
                 None => format!("HTTP {}", resp.status()),
             })
         }
-        Ok(Err(e)) => Err(e.to_string()),
+        Ok(Err(e)) => Err(actp_proto::tls::describe(actp_proto::tls::Hop::Actp, &e)),
         Ok(Ok((ws, resp))) => {
             let chosen = resp
                 .headers()
@@ -531,7 +558,7 @@ async fn run_control(
                             ));
                         }
                         Ok(Err(e)) => {
-                            tracing::warn!(error = %e, "a relayed caller's TLS failed");
+                            tracing::warn!(error = %actp_proto::tls::describe(actp_proto::tls::Hop::Actp, &e), "a relayed caller's TLS failed");
                             return Err(e);
                         }
                         Err(_) => {

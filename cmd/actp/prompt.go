@@ -16,6 +16,7 @@ import (
 	"github.com/varops/actp/api"
 	"github.com/varops/actp/internal/bridge"
 	"github.com/varops/actp/internal/jsonrpc"
+	"github.com/varops/actp/internal/tlspolicy"
 )
 
 // promptOptions is a one-shot prompt: `actp <agent>@<server> -p "text"`.
@@ -151,7 +152,7 @@ func runPrompt(o promptOptions) error {
 
 // defaultFolder asks the server which folder this token starts in.
 func defaultFolder(baseURL, token, agent string) (string, error) {
-	client, err := api.NewClientWithResponses(baseURL, api.WithRequestEditorFn(func(ctx context.Context, req *http.Request) error {
+	client, err := api.NewClientWithResponses(baseURL, api.WithHTTPClient(tlspolicy.Client()), api.WithRequestEditorFn(func(ctx context.Context, req *http.Request) error {
 		req.Header.Set("Authorization", "Bearer "+token)
 		return nil
 	}))
@@ -162,7 +163,7 @@ func defaultFolder(baseURL, token, agent string) (string, error) {
 	defer cancel()
 	resp, err := client.ListAgentsWithResponse(ctx)
 	if err != nil {
-		return "", err
+		return "", tlspolicy.Explain(err)
 	}
 	if resp.JSON200 == nil {
 		if resp.StatusCode() == http.StatusNotFound {

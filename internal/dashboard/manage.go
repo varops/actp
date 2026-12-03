@@ -17,6 +17,7 @@ import (
 	"github.com/varops/actp/api"
 	"github.com/varops/actp/internal/bridge"
 	"github.com/varops/actp/internal/config"
+	"github.com/varops/actp/internal/tlspolicy"
 )
 
 // setFolders replaces the server's workspaces. Folders that stay keep their
@@ -218,7 +219,11 @@ func (d *Dashboard) remoteAgents(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	client, err := api.NewClientWithResponses(rm.URL, api.WithRequestEditorFn(func(ctx context.Context, req *http.Request) error {
+	if _, err := tlspolicy.CheckURL(rm.URL); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	client, err := api.NewClientWithResponses(rm.URL, api.WithHTTPClient(tlspolicy.Client()), api.WithRequestEditorFn(func(ctx context.Context, req *http.Request) error {
 		req.Header.Set("Authorization", "Bearer "+token)
 		return nil
 	}))
@@ -230,7 +235,7 @@ func (d *Dashboard) remoteAgents(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	resp, err := client.ListAgentsWithResponse(ctx)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, fmt.Errorf("could not reach %s: %w", rm.URL, err))
+		writeErr(w, http.StatusBadGateway, fmt.Errorf("could not reach %s: %w", rm.URL, tlspolicy.Explain(err)))
 		return
 	}
 	if resp.JSON200 == nil {

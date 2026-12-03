@@ -132,12 +132,14 @@ impl RelayRoute {
             }
         }
         // TLS 1.3 only: the caller certificate is not sent in the clear.
-        let relay_tls = rustls::ClientConfig::builder_with_provider(actp_proto::tls::provider())
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .map_err(|e| e.to_string())?
-            .with_root_certificates(roots)
-            .with_client_auth_cert(certs(caller_cert)?, key)
-            .map_err(|e| format!("{}: {e}", caller_cert.display()))?;
+        let relay_tls = rustls::ClientConfig::builder_with_provider(actp_proto::tls::provider(
+            actp_proto::tls::Hop::Actp,
+        ))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| e.to_string())?
+        .with_root_certificates(roots)
+        .with_client_auth_cert(certs(caller_cert)?, key)
+        .map_err(|e| format!("{}: {e}", caller_cert.display()))?;
         let (machine_name, device_ca, device_crls) = (
             machine.to_string(),
             device_ca.to_path_buf(),
@@ -652,7 +654,8 @@ impl Bridge {
             }
             Ok(Err(e)) => {
                 return Err(Error::Other(format!(
-                    "failed to WebSocket dial {reached}: {e}"
+                    "failed to WebSocket dial {reached}: {}",
+                    actp_proto::tls::describe(actp_proto::tls::Hop::Edge, &e)
                 )));
             }
             Ok(Ok(Ok(x))) => x,
@@ -729,7 +732,8 @@ impl Bridge {
             }
             Err(e) => {
                 return Err(Error::Other(format!(
-                    "failed to reach the relay at {url}: {e}"
+                    "failed to reach the relay at {url}: {}",
+                    actp_proto::tls::describe(actp_proto::tls::Hop::Actp, &e)
                 )));
             }
         };
@@ -745,8 +749,9 @@ impl Bridge {
             .await
             .map_err(|e| {
                 Error::Other(format!(
-                    "TLS to machine {} through the relay failed: {e}",
-                    route.machine
+                    "TLS to machine {} through the relay failed: {}",
+                    route.machine,
+                    actp_proto::tls::describe(actp_proto::tls::Hop::Actp, &e)
                 ))
             })?;
         if tls.get_ref().1.alpn_protocol() != Some(actp_proto::e2e::ALPN) {
@@ -895,11 +900,13 @@ pub fn default_tls() -> Result<Arc<rustls::ClientConfig>, String> {
     for c in rustls_native_certs::load_native_certs().certs {
         let _ = roots.add(c);
     }
-    let cfg = rustls::ClientConfig::builder_with_provider(actp_proto::tls::provider())
-        .with_safe_default_protocol_versions()
-        .map_err(|e| e.to_string())?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let cfg = rustls::ClientConfig::builder_with_provider(actp_proto::tls::provider(
+        actp_proto::tls::Hop::Edge,
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|e| e.to_string())?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
     Ok(Arc::new(cfg))
 }
 

@@ -97,6 +97,17 @@ func TestRemoteAddListRemove(t *testing.T) {
 	if err := run([]string{"remote", "add", "box", "https://other", "--config", cfgPath}); err == nil {
 		t.Fatal("duplicate accepted")
 	}
+	// Plain HTTP off loopback while ACROPOLIS_TLS_KEX is unset (prefer-pq
+	// for the Go build's hops): taken, with a warning. Under pq-only it is
+	// refused (the conformance tests run both builds with it set).
+	if _, set := os.LookupEnv("ACROPOLIS_TLS_KEX"); !set {
+		if err := run([]string{"remote", "add", "plain", "http://agents.example.com", "--config", cfgPath, "--token-env", "X"}); err != nil {
+			t.Fatalf("plain http remote: %v", err)
+		}
+		if err := run([]string{"remote", "remove", "plain", "--config", cfgPath}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := run([]string{"remote", "add", "bad", "ftp://x", "--config", cfgPath}); err == nil {
 		t.Fatal("bad URL accepted")
 	}

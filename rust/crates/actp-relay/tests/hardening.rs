@@ -25,18 +25,20 @@ async fn device_tls(
     for c in CertificateDer::pem_file_iter(pki.dir.join("relay-ca.pem")).unwrap() {
         roots.add(c.unwrap()).unwrap();
     }
-    let tls = rustls::ClientConfig::builder_with_provider(actp_proto::tls::provider())
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .unwrap()
-        .with_root_certificates(roots)
-        .with_client_auth_cert(
-            CertificateDer::pem_file_iter(&cert.0)
-                .unwrap()
-                .map(|c| c.unwrap())
-                .collect(),
-            PrivateKeyDer::from_pem_file(&cert.1).unwrap(),
-        )
-        .unwrap();
+    let tls = rustls::ClientConfig::builder_with_provider(actp_proto::tls::provider(
+        actp_proto::tls::Hop::Actp,
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_client_auth_cert(
+        CertificateDer::pem_file_iter(&cert.0)
+            .unwrap()
+            .map(|c| c.unwrap())
+            .collect(),
+        PrivateKeyDer::from_pem_file(&cert.1).unwrap(),
+    )
+    .unwrap();
     let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     tokio_rustls::TlsConnector::from(Arc::new(tls))
         .connect("localhost".try_into().unwrap(), tcp)

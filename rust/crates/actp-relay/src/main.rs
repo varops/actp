@@ -16,7 +16,14 @@ const USAGE: &str = "actp-relay – the server machines dial out to and callers 
 Usage:
   actp-relay serve --config FILE
   actp-relay token create          print a new admin token and the hash for the config
+  actp-relay tls-check --config FILE
+                                   one TLS handshake to the issuer: version, key exchange, OK/FAIL
   actp-relay version
+
+Environment:
+  ACROPOLIS_TLS_KEX  pq-only: post-quantum key exchange only, TLS 1.3 only, on every hop
+                     prefer-pq: post-quantum first, classical fallback, on every hop
+                     unset: pq-only between ACTP programs, prefer-pq at the edge
 ";
 
 fn main() {
@@ -40,8 +47,13 @@ fn main() {
 
 async fn run(args: Vec<String>) -> Result<(), (i32, String)> {
     let strs: Vec<&str> = args.iter().map(String::as_str).collect();
+    if let ["serve" | "tls-check", ..] = strs.as_slice() {
+        // An unknown key exchange setting refuses to start, never a default.
+        actp_proto::tls::configured().map_err(|e| (1, e))?;
+    }
     match strs.as_slice() {
         ["serve", "--config", path] => serve(PathBuf::from(path)).await,
+        ["tls-check", "--config", path] => tls_check(PathBuf::from(path)).await,
         ["token", "create"] => {
             let t = config::generate_token();
             println!("token: {t}");
@@ -68,6 +80,7 @@ async fn serve(path: PathBuf) -> Result<(), (i32, String)> {
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .try_init();
+    actp_proto::tls::init().map_err(fail)?;
     let cfg = Config::load(&path).map_err(fail)?;
     let tls = actp_relay::tls::server_config(&cfg).map_err(|e| fail(e.to_string()))?;
     if cfg.admin_tokens.is_empty() {
@@ -115,6 +128,25 @@ async fn serve(path: PathBuf) -> Result<(), (i32, String)> {
     stop.cancel();
     let _ = task.await;
     Ok(())
+}
+
+/// One TLS handshake to each upstream the relay's config reaches (the
+/// issuer, when configured), with the configuration the relay ships; exits
+/// 1 when one fails under the key exchange policy.
+async fn tls_check(path: PathBuf) -> Result<(), (i32, String)> {
+    let cfg = Config::load(&path).map_err(|e| (1, e))?;
+    let configured = actp_proto::tls::configured().map_err(|e| (1, e))?;
+    let mut upstreams = Vec::new();
+    if let Some(i) = &cfg.issuer {
+        upstreams.push(actp_relay::issuer::tls_check_target(i).map_err(|e| (1, e.to_string()))?);
+    }
+    let ok = tokio::task::spawn_blocking(move || {
+        actp_proto::tls::check(configured, &upstreams, &mut std::io::stdout().lock())
+    })
+    .await
+    .map_err(|e| (1, e.to_string()))?
+    .map_err(|e| (1, e.to_string()))?;
+    if ok { Ok(()) } else { Err((1, String::new())) }
 }
 
 async fn shutdown_signal() {

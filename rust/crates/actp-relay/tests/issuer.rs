@@ -94,10 +94,12 @@ async fn ask_as(
     for c in CertificateDer::pem_file_iter(pki.dir.join("relay-ca.pem")).unwrap() {
         roots.add(c.unwrap()).unwrap();
     }
-    let builder = rustls::ClientConfig::builder_with_provider(actp_proto::tls::provider())
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .unwrap()
-        .with_root_certificates(roots);
+    let builder = rustls::ClientConfig::builder_with_provider(actp_proto::tls::provider(
+        actp_proto::tls::Hop::Actp,
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .unwrap()
+    .with_root_certificates(roots);
     let tls = match cert {
         Some((c, k)) => builder
             .with_client_auth_cert(
@@ -432,18 +434,20 @@ async fn an_https_issuer_is_checked_against_its_roots() {
     let dir = scratch("issuer-tls");
     let pki = Pki::new(&dir);
     // The issuer serves the test PKI's server certificate (for localhost).
-    let cfg = rustls::ServerConfig::builder_with_provider(actp_proto::tls::provider())
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(
-            CertificateDer::pem_file_iter(pki.dir.join("relay.pem"))
-                .unwrap()
-                .map(|c| c.unwrap())
-                .collect(),
-            PrivateKeyDer::from_pem_file(pki.dir.join("relay.key")).unwrap(),
-        )
-        .unwrap();
+    let cfg = rustls::ServerConfig::builder_with_provider(actp_proto::tls::provider(
+        actp_proto::tls::Hop::Edge,
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        CertificateDer::pem_file_iter(pki.dir.join("relay.pem"))
+            .unwrap()
+            .map(|c| c.unwrap())
+            .collect(),
+        PrivateKeyDer::from_pem_file(pki.dir.join("relay.key")).unwrap(),
+    )
+    .unwrap();
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(cfg));
     let ln = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = ln.local_addr().unwrap().port();

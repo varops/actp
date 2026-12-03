@@ -111,10 +111,11 @@ pub fn server_config(
     chain: Vec<CertificateDer<'static>>,
     key: PrivateKeyDer<'static>,
 ) -> Result<Arc<rustls::ServerConfig>, rustls::Error> {
-    let mut sc = rustls::ServerConfig::builder_with_provider(crate::tls::provider())
-        .with_protocol_versions(&[&rustls::version::TLS13])?
-        .with_no_client_auth()
-        .with_single_cert(chain, key)?;
+    let mut sc =
+        rustls::ServerConfig::builder_with_provider(crate::tls::provider(crate::tls::Hop::Actp))
+            .with_protocol_versions(&[&rustls::version::TLS13])?
+            .with_no_client_auth()
+            .with_single_cert(chain, key)?;
     sc.alpn_protocols = vec![ALPN.to_vec()];
     sc.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
     sc.send_tls13_tickets = 0;
@@ -153,7 +154,7 @@ pub fn client_config(
                 .map_err(|e| format!("a device revocation list: {e:?}"))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let provider = crate::tls::provider();
+    let provider = crate::tls::provider(crate::tls::Hop::Actp);
     let verifier = Arc::new(MachineVerifier {
         roots,
         crls,

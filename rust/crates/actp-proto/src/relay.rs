@@ -81,7 +81,7 @@ pub fn rekey_sign(
     key: &rustls::pki_types::PrivateKeyDer<'_>,
     message: &[u8],
 ) -> Result<(u16, Vec<u8>), String> {
-    let key = crate::tls::provider()
+    let key = crate::tls::provider(crate::tls::Hop::Actp)
         .key_provider
         .load_private_key(key.clone_key())
         .map_err(|e| format!("the device key: {e}"))?;
