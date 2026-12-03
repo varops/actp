@@ -364,7 +364,7 @@ mod tests {
             rate: config::Rate::default(),
             timeout_seconds: 5,
         };
-        let issuer = Issuer::from_config(&cfg, Limits::new(cfg.rate.clone()));
+        let issuer = Issuer::from_config(&cfg, Limits::new(cfg.rate));
         let _ = std::fs::remove_file(&path);
         let tls = issuer.unwrap().tls.unwrap();
         assert_eq!(
