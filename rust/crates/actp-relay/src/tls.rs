@@ -54,13 +54,17 @@ pub struct Setup {
     pub devices: Arc<dyn ClientCertVerifier>,
     pub callers: Arc<dyn ClientCertVerifier>,
     /// `require_ml_dsa`: valid chains that are not ML-DSA throughout are
-    /// [`Kind::Classical`].
+    /// [`Kind::Classical`]; off, those below the classical floor are.
     pub require_ml_dsa: bool,
 }
 
-/// Why a chain is refused under `require_ml_dsa`, naming the setting.
-pub fn classical_refusal(why: &str) -> String {
-    format!("require_ml_dsa is on at the relay and {why}")
+/// Why a chain is refused at the relay, naming the setting in force.
+pub fn classical_refusal(require_ml_dsa: bool, why: &str) -> String {
+    if require_ml_dsa {
+        format!("require_ml_dsa is on at the relay and {why}")
+    } else {
+        format!("require_ml_dsa is off at the relay, but {why}")
+    }
 }
 
 fn valid(verifier: &Arc<dyn ClientCertVerifier>, chain: &[CertificateDer<'static>]) -> bool {
@@ -84,8 +88,9 @@ pub enum Kind {
     Both,
     /// Valid under neither now (revoked, expired, an issuer without a list).
     Invalid,
-    /// A valid device or caller certificate that is not ML-DSA throughout,
-    /// while `require_ml_dsa` is on.
+    /// A valid device or caller certificate that is not ML-DSA throughout
+    /// while `require_ml_dsa` is on, or below the classical floor while it
+    /// is off.
     Classical,
 }
 
@@ -107,13 +112,10 @@ impl Setup {
         }
     }
 
-    /// Why `chain` is refused under `require_ml_dsa`, if it is (always
-    /// `None` while the setting is off).
+    /// Why `chain` is refused for its algorithms, if it is: not ML-DSA
+    /// throughout under `require_ml_dsa`, below the classical floor without.
     pub fn not_ml_dsa(&self, chain: &[CertificateDer<'static>]) -> Option<String> {
-        if !self.require_ml_dsa {
-            return None;
-        }
-        actp_proto::pki::not_ml_dsa(chain)
+        actp_proto::pki::check(chain, self.require_ml_dsa)
     }
 
     /// Whether a chain (leaf first) is a valid device certificate now:
@@ -225,6 +227,20 @@ pub fn server_config(cfg: &Config) -> io::Result<Setup> {
     let all_roots: Vec<_> = device_roots.into_iter().chain(caller_roots).collect();
     let all_crls: Vec<_> = device_crls.into_iter().chain(caller_crls).collect();
     let handshake = verifier(&all_roots, all_crls, &cfg.device_ca, true)?;
+    let own = certs(&cfg.tls_cert)?;
+    // Machines and callers refuse a weak relay certificate by default, so
+    // the relay refuses to serve one rather than fail every connection.
+    if let Some(why) = actp_proto::pki::check(&own, cfg.require_ml_dsa) {
+        let rule = if cfg.require_ml_dsa {
+            "require_ml_dsa is on, so it must be ML-DSA throughout (a private ML-DSA CA)"
+        } else {
+            "require_ml_dsa is off, but it must still clear the classical floor"
+        };
+        return Err(err(
+            &cfg.tls_cert,
+            format!("the relay's own certificate (tls_cert) is refused: {rule}: {why}"),
+        ));
+    }
     let key = PrivateKeyDer::from_pem_file(&cfg.tls_key).map_err(|e| err(&cfg.tls_key, e))?;
     let mut sc = rustls::ServerConfig::builder_with_provider(actp_proto::tls::provider(
         actp_proto::tls::Hop::Edge,
@@ -234,7 +250,7 @@ pub fn server_config(cfg: &Config) -> io::Result<Setup> {
     .with_protocol_versions(&[&rustls::version::TLS13])
     .map_err(io::Error::other)?
     .with_client_cert_verifier(handshake)
-    .with_single_cert(certs(&cfg.tls_cert)?, key)
+    .with_single_cert(own, key)
     .map_err(io::Error::other)?;
     sc.alpn_protocols = vec![b"http/1.1".to_vec()];
     // No session resumption: a resumed session would bring back a client
@@ -256,7 +272,7 @@ mod tests {
     use rcgen::{CertificateParams, DnType, KeyPair, SanType};
 
     fn cert(edit: impl FnOnce(&mut CertificateParams)) -> CertificateDer<'static> {
-        let key = KeyPair::generate().unwrap();
+        let key = KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
         let mut p = CertificateParams::new(Vec::<String>::new()).unwrap();
         p.distinguished_name = rcgen::DistinguishedName::new();
         edit(&mut p);

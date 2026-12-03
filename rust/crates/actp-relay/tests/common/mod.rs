@@ -118,7 +118,8 @@ impl Pki {
         let (rp, rk, rpem) = ca("relay test CA");
         std::fs::write(dir.join("relay-ca.pem"), rpem).unwrap();
         let relay_ca = Issuer::new(rp, rk);
-        let key = KeyPair::generate().unwrap();
+        // ML-DSA-65: machines and callers require it of the relay by default.
+        let key = new_key();
         // 127.0.0.1 too, and tests dial it: on Windows, `localhost` is
         // tried as `::1` first, where nothing listens, and every connection
         // then costs about two seconds.

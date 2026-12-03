@@ -135,7 +135,8 @@ impl Acceptor for RelayAcceptor {
 }
 
 /// TLS for the relay from the config: the device certificate as the client
-/// certificate, and the configured roots (or the OS store) for the relay.
+/// certificate, and the configured roots (or, with `require_ml_dsa` off,
+/// the OS store) for the relay.
 pub fn client_tls(relay: &config::Relay) -> io::Result<Arc<rustls::ClientConfig>> {
     let (certs, key) = device_chain(relay)?;
     client_tls_with(relay, certs, key)
@@ -151,6 +152,9 @@ pub(crate) fn client_tls_with(
     use rustls::pki_types::pem::PemObject;
     let mut roots = rustls::RootCertStore::empty();
     if relay.ca.is_empty() {
+        if relay.require_ml_dsa {
+            return Err(io::Error::other(config::RELAY_CA_REQUIRED));
+        }
         for c in rustls_native_certs::load_native_certs().certs {
             let _ = roots.add(c);
         }
@@ -168,18 +172,15 @@ pub(crate) fn client_tls_with(
     let builder = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(io::Error::other)?;
-    let builder = if relay.require_ml_dsa {
-        builder.dangerous().with_custom_certificate_verifier(
-            actp_proto::pki::ml_dsa_only_server_verifier(
-                Arc::new(roots),
-                provider,
-                "require_ml_dsa",
-            )
-            .map_err(io::Error::other)?,
+    // ML-DSA throughout by default; off, still the classical floor.
+    let builder = builder.dangerous().with_custom_certificate_verifier(
+        actp_proto::pki::relay_server_verifier(
+            Arc::new(roots),
+            provider,
+            actp_proto::pki::Rule::machine(relay.require_ml_dsa),
         )
-    } else {
-        builder.with_root_certificates(roots)
-    };
+        .map_err(io::Error::other)?,
+    );
     let cfg = builder
         .with_client_auth_cert(certs, key)
         .map_err(io::Error::other)?;

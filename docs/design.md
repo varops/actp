@@ -425,7 +425,7 @@ One app with a server section and a remotes section.
 
 ## 8. Code layout
 
-Module `github.com/varops/actp`, Go 1.26+. Libraries: `github.com/coder/websocket`, `github.com/goccy/go-yaml`, `fyne.io/systray`, `github.com/creack/pty`. The dashboard terminal embeds xterm.js (MIT). No ACP SDK: messages stay `json.RawMessage`, and only routed or rewritten fields are parsed, so unknown fields survive.
+Module `github.com/varops/actp`, Go 1.27+. Libraries: `github.com/coder/websocket`, `github.com/goccy/go-yaml`, `fyne.io/systray`, `github.com/creack/pty`. The dashboard terminal embeds xterm.js (MIT). No ACP SDK: messages stay `json.RawMessage`, and only routed or rewritten fields are parsed, so unknown fields survive.
 
 ```
 api/                 openapi.yaml and the code generated from it (go generate ./api/)
@@ -493,7 +493,7 @@ Since v0.1.1, in the Rust build only (`rust/`):
 
 Not yet:
 
-- Signed and notarized builds (the macOS app is ad-hoc signed: fine on your own Mac, Gatekeeper warns elsewhere).
+- Signed and notarized builds. Releases carry Sigstore build provenance, but the macOS app is ad-hoc signed (fine on your own Mac, Gatekeeper warns elsewhere) and Windows builds have no Authenticode signature. Both need certificates bought from Apple and a Windows code-signing CA.
 - Named tunnels set up locally with `cloudflared tunnel create` (credentials file and `config.yml`). Named mode takes a dashboard token today.
 - Turn tracking for ACP v2 beyond the "recent output" rule.
 - Tray icon on real Linux and Windows desktops (built and tested in CI, not tried by hand).

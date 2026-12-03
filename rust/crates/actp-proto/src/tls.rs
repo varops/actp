@@ -7,23 +7,21 @@
 //! `ACROPOLIS_TLS_KEX` ([`SETTING`]), read once per process:
 //!
 //! - `pq-only`: the hybrid post-quantum X25519MLKEM768 only, over TLS 1.3
-//!   only. A peer without it fails the handshake, and the error says so.
+//!   only, with AES-256-GCM or ChaCha20-Poly1305. A peer without it fails
+//!   the handshake, and the error says so.
 //! - `prefer-pq`: X25519MLKEM768 first, the classical groups (X25519, P-256,
-//!   P-384) and TLS 1.2 as fallback.
+//!   P-384) and TLS 1.2 as fallback: the escape hatch for a peer that
+//!   cannot do post-quantum key exchange.
 //!
-//! Set, it applies to every hop. Unset (or empty), each hop gets its own
-//! default ([`Hop`]): `pq-only` where ACTP is at both ends (machines and
-//! callers to the relay, and the end-to-end TLS between them), `prefer-pq`
-//! where the other end may be someone else's (the relay's and the server's
-//! own listeners, which admins reach with curl and proxies sit in front
-//! of; a bridge's direct server URL; the issuer). ACTP clients still get
-//! X25519MLKEM768 at the edge, because they offer it first.
+//! Set, it applies to every hop. Unset (or empty), every hop is `pq-only`
+//! ([`Hop`]), the edge included: the relay's and the server's own
+//! listeners, a bridge's direct server URL and the issuer.
 //!
 //! Any other value refuses to start ([`init`]).
 //!
 //! Certificates are a separate matter: device, caller, CA and relay
-//! certificates may be ML-DSA (post-quantum signatures) or classical, side
-//! by side ([`crate::pki`]; docs/relay.md, "Certificates and ML-DSA").
+//! certificates must be ML-DSA by default ([`crate::pki`]; docs/relay.md,
+//! "Certificates and ML-DSA").
 
 use std::error::Error as StdError;
 use std::fmt;
@@ -35,7 +33,8 @@ use std::time::Duration;
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::ServerName;
 use rustls::{
-    AlertDescription, NamedGroup, PeerIncompatible, ProtocolVersion, SupportedCipherSuite,
+    AlertDescription, CipherSuite, NamedGroup, PeerIncompatible, ProtocolVersion,
+    SupportedCipherSuite,
 };
 
 /// The setting, in the environment, that picks the key exchange policy.
@@ -51,8 +50,8 @@ pub enum KexPolicy {
     PreferPq,
 }
 
-/// Which kind of hop a TLS configuration is for, which picks its policy
-/// while the setting is unset.
+/// Which kind of hop a TLS configuration is for. Both are `pq-only` while
+/// the setting is unset; the kinds stay apart for logs and checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hop {
     /// ACTP at both ends: machines and callers to the relay (WSS, the
@@ -62,7 +61,8 @@ pub enum Hop {
     Actp,
     /// The other end may be someone else's: the relay's and the server's
     /// own listeners (admin curl, health checks, a customer's TLS proxy),
-    /// a bridge's direct server URL, and the issuer. Unset: `prefer-pq`.
+    /// a bridge's direct server URL, and the issuer. Unset: `pq-only`; a
+    /// peer without ML-KEM needs `prefer-pq`.
     Edge,
 }
 
@@ -70,8 +70,7 @@ impl Hop {
     /// The policy of this hop while the setting is unset.
     pub fn default_policy(self) -> KexPolicy {
         match self {
-            Hop::Actp => KexPolicy::PqOnly,
-            Hop::Edge => KexPolicy::PreferPq,
+            Hop::Actp | Hop::Edge => KexPolicy::PqOnly,
         }
     }
 }
@@ -153,6 +152,12 @@ pub fn policy(hop: Hop) -> Result<KexPolicy, String> {
 pub fn summary(configured: Option<KexPolicy>) -> String {
     match configured {
         Some(p) => format!("{SETTING}={p} (every hop)"),
+        None if Hop::Actp.default_policy() == Hop::Edge.default_policy() => {
+            format!(
+                "{SETTING} unset: {} (every hop)",
+                Hop::Actp.default_policy()
+            )
+        }
         None => format!(
             "{SETTING} unset: {} between ACTP programs, {} at the edge",
             Hop::Actp.default_policy(),
@@ -192,14 +197,18 @@ pub fn provider(hop: Hop) -> Arc<CryptoProvider> {
 /// The crypto provider under `policy`.
 ///
 /// For `pq-only` the provider itself holds only X25519MLKEM768 and only the
-/// TLS 1.3 cipher suites, so every configuration built from it (even one
-/// that also enables TLS 1.2) offers and accepts nothing else.
+/// TLS 1.3 cipher suites with 256-bit keys (AES-256-GCM, ChaCha20-Poly1305),
+/// so every configuration built from it (even one that also enables TLS
+/// 1.2) offers and accepts nothing else.
 pub fn provider_for(policy: KexPolicy) -> Arc<CryptoProvider> {
     let mut p = rustls::crypto::aws_lc_rs::default_provider();
     if policy == KexPolicy::PqOnly {
         p.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
-        p.cipher_suites
-            .retain(|s| matches!(s, SupportedCipherSuite::Tls13(_)));
+        // AES-128 drops to 64-bit security against Grover's algorithm.
+        p.cipher_suites.retain(|s| {
+            matches!(s, SupportedCipherSuite::Tls13(_))
+                && s.suite() != CipherSuite::TLS13_AES_128_GCM_SHA256
+        });
     }
     Arc::new(p)
 }
@@ -519,16 +528,16 @@ mod tests {
     }
 
     #[test]
-    fn unset_means_pq_only_between_actp_programs_and_prefer_pq_at_the_edge() {
+    fn unset_means_pq_only_on_every_hop() {
         assert_eq!(effective(None, Hop::Actp), KexPolicy::PqOnly);
-        assert_eq!(effective(None, Hop::Edge), KexPolicy::PreferPq);
+        assert_eq!(effective(None, Hop::Edge), KexPolicy::PqOnly);
         for p in [KexPolicy::PqOnly, KexPolicy::PreferPq] {
             assert_eq!(effective(Some(p), Hop::Actp), p);
             assert_eq!(effective(Some(p), Hop::Edge), p);
         }
         assert_eq!(
             summary(None),
-            "ACROPOLIS_TLS_KEX unset: pq-only between ACTP programs, prefer-pq at the edge"
+            "ACROPOLIS_TLS_KEX unset: pq-only (every hop)"
         );
         assert_eq!(
             summary(Some(KexPolicy::PqOnly)),
@@ -545,6 +554,14 @@ mod tests {
         for s in &p.cipher_suites {
             assert_eq!(s.version().version, ProtocolVersion::TLSv1_3, "{s:?}");
         }
+        let suites: Vec<CipherSuite> = p.cipher_suites.iter().map(|s| s.suite()).collect();
+        assert_eq!(
+            suites,
+            [
+                CipherSuite::TLS13_AES_256_GCM_SHA384,
+                CipherSuite::TLS13_CHACHA20_POLY1305_SHA256,
+            ]
+        );
         // Even a configuration asking for TLS 1.2 gets nothing: TLS 1.2
         // needs a TLS 1.2 cipher suite, and there is none.
         assert!(
@@ -578,6 +595,11 @@ mod tests {
                 .iter()
                 .any(|s| s.version().version == ProtocolVersion::TLSv1_2)
         );
+        assert!(
+            p.cipher_suites
+                .iter()
+                .any(|s| s.suite() == CipherSuite::TLS13_AES_128_GCM_SHA256)
+        );
     }
 
     #[test]
@@ -589,8 +611,7 @@ mod tests {
         let groups =
             |h| -> Vec<NamedGroup> { provider(h).kx_groups.iter().map(|g| g.name()).collect() };
         assert_eq!(groups(Hop::Actp), [NamedGroup::X25519MLKEM768]);
-        assert_eq!(groups(Hop::Edge).first(), Some(&NamedGroup::X25519MLKEM768));
-        assert!(groups(Hop::Edge).contains(&NamedGroup::X25519));
+        assert_eq!(groups(Hop::Edge), [NamedGroup::X25519MLKEM768]);
     }
 
     #[test]
@@ -678,12 +699,13 @@ mod tests {
             lines[2].starts_with("issuer\tidp.example.com:80\tplain http (no TLS)\tFAIL\t"),
             "{out}"
         );
-        // Unset, the issuer is an edge hop: prefer-pq, a warning.
-        for set in [Some(KexPolicy::PreferPq), None] {
-            let mut out = Vec::new();
-            assert!(check(set, &ups, &mut out).unwrap());
-            assert!(String::from_utf8(out).unwrap().contains("\tWARN\t"));
-        }
+        // Unset is pq-only too, at the edge as well; prefer-pq warns.
+        let mut out = Vec::new();
+        assert!(!check(None, &ups, &mut out).unwrap());
+        assert!(String::from_utf8(out).unwrap().contains("\tFAIL\t"));
+        let mut out = Vec::new();
+        assert!(check(Some(KexPolicy::PreferPq), &ups, &mut out).unwrap());
+        assert!(String::from_utf8(out).unwrap().contains("\tWARN\t"));
     }
 
     #[test]

@@ -23,7 +23,7 @@ Usage:
 Environment:
   ACROPOLIS_TLS_KEX  pq-only: post-quantum key exchange only, TLS 1.3 only, on every hop
                      prefer-pq: post-quantum first, classical fallback, on every hop
-                     unset: pq-only between ACTP programs, prefer-pq at the edge
+                     unset: pq-only on every hop
 ";
 
 fn main() {

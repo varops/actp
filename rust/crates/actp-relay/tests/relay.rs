@@ -401,7 +401,7 @@ async fn dial_as(
         cert: cert.0.to_string_lossy().into_owned(),
         key: cert.1.to_string_lossy().into_owned(),
         ca: pki.dir.join("relay-ca.pem").to_string_lossy().into_owned(),
-        require_ml_dsa: false,
+        require_ml_dsa: true,
     })
     .unwrap();
     let mut req = format!("wss://127.0.0.1:{port}{path}")
@@ -502,7 +502,7 @@ async fn only_the_machine_asked_can_take_a_stream() {
         cert: a.0.to_string_lossy().into_owned(),
         key: a.1.to_string_lossy().into_owned(),
         ca: String::new(),
-        require_ml_dsa: false,
+        require_ml_dsa: true,
     })
     .unwrap();
     let mut io = tokio_rustls::TlsAcceptor::from(e2e)
@@ -1247,7 +1247,7 @@ fn sub_ca(
     cn: &str,
     parent: &rcgen::Issuer<'static, rcgen::KeyPair>,
 ) -> (rcgen::Issuer<'static, rcgen::KeyPair>, String) {
-    let key = rcgen::KeyPair::generate().unwrap();
+    let key = new_key();
     let mut p = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
     p.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
     p.distinguished_name.push(rcgen::DnType::CommonName, cn);

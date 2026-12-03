@@ -2,11 +2,14 @@
 //!
 //! New CA, device and caller certificates in these tests are ML-DSA-65
 //! (`common::new_key`). Here: ML-DSA-65 really signs the handshakes
-//! (scheme 0x0905); a mixed fleet of ML-DSA and classical certificates
-//! works side by side; `require_ml_dsa` at the relay and
-//! `--require-ml-dsa` at a caller refuse the classical ones, naming the
-//! setting; and a machine moves from a classical key to an ML-DSA one with
-//! key continuity, before and after the switch.
+//! (scheme 0x0905); `require_ml_dsa` (on by default) at the relay and the
+//! machine, and a caller without `--allow-classical`, refuse classical
+//! certificates, naming the setting; with it off, for a migration, a mixed
+//! fleet works side by side above the classical floor (ML-DSA, ECDSA P-384
+//! or P-521, RSA-3072), and anything below it is still refused; the relay
+//! refuses to start on a certificate of its own that falls short; and a
+//! machine moves from a classical key to an ML-DSA one with key continuity,
+//! before and after the switch.
 
 mod common;
 
@@ -17,7 +20,7 @@ use std::time::Duration;
 use common::*;
 use rcgen::{
     CertificateParams, DnType, ExtendedKeyUsagePurpose, Issuer, KeyPair, PKCS_ECDSA_P256_SHA256,
-    PKCS_ECDSA_P384_SHA384, PKCS_ED25519,
+    PKCS_ECDSA_P384_SHA384, PKCS_ECDSA_P521_SHA512, PKCS_ED25519, PKCS_RSA_SHA256, RsaKeySize,
 };
 use rustls::SignatureScheme;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -34,10 +37,43 @@ fn pem_certs(p: &Path) -> Vec<CertificateDer<'static>> {
         .collect()
 }
 
-fn rsa_key() -> KeyPair {
-    KeyPair::from_pem_and_sign_algo(
-        include_str!("fixtures/rsa-2048-test.key"),
-        &rcgen::PKCS_RSA_SHA256,
+/// RSA-2048, below the floor: a fixed test key (fixtures/README.md).
+fn rsa_2048() -> KeyPair {
+    KeyPair::from_pem_and_sign_algo(include_str!("fixtures/rsa-2048-test.key"), &PKCS_RSA_SHA256)
+        .unwrap()
+}
+
+fn rsa_3072() -> KeyPair {
+    KeyPair::generate_rsa_for(&PKCS_RSA_SHA256, RsaKeySize::_3072).unwrap()
+}
+
+fn p256() -> KeyPair {
+    KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap()
+}
+
+fn p384() -> KeyPair {
+    KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap()
+}
+
+/// The relay with ML-DSA not required: a fleet in the middle of its
+/// rotation.
+const MIGRATING: &str = "require_ml_dsa: false\n";
+
+/// A caller's route with `--allow-classical`.
+fn classical_route(
+    pki: &Pki,
+    caller: &(PathBuf, PathBuf),
+    machine: &str,
+) -> actp_client::RelayRoute {
+    actp_client::RelayRoute::from_files_with(
+        machine,
+        &caller.0,
+        &caller.1,
+        Some(&pki.dir.join("relay-ca.pem")),
+        &pki.dir.join("device-ca.pem"),
+        &[],
+        actp_proto::e2e::MachineName::Cn,
+        false,
     )
     .unwrap()
 }
@@ -68,7 +104,12 @@ fn leaf(
 /// beside the ML-DSA one `Pki::new` made: the fleet in the middle of its
 /// rotation.
 fn classical_ca(pki: &Pki, cn: &str, roots: &str) -> Issuer<'static, KeyPair> {
-    let (p, k, pem) = ca_with(cn, KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap());
+    classical_ca_with(pki, cn, roots, p384())
+}
+
+/// [`classical_ca`] with `key`.
+fn classical_ca_with(pki: &Pki, cn: &str, roots: &str, key: KeyPair) -> Issuer<'static, KeyPair> {
+    let (p, k, pem) = ca_with(cn, key);
     let path = pki.dir.join(roots);
     let mut all = std::fs::read_to_string(&path).unwrap();
     all.push_str(&pem);
@@ -226,7 +267,7 @@ async fn ml_dsa_65_keys_sign_the_handshakes_with_scheme_0x0905() {
         cert: device.0.to_string_lossy().into_owned(),
         key: device.1.to_string_lossy().into_owned(),
         ca: pki.dir.join("relay-ca.pem").to_string_lossy().into_owned(),
-        require_ml_dsa: false,
+        require_ml_dsa: true,
     })
     .unwrap();
     let (a, b) = tokio::io::duplex(64 * 1024);
@@ -278,23 +319,29 @@ async fn ml_dsa_65_keys_sign_the_handshakes_with_scheme_0x0905() {
 // ---- a mixed fleet, then require_ml_dsa ----
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_mixed_fleet_works_until_require_ml_dsa_refuses_the_classical_part() {
+async fn a_mixed_fleet_above_the_floor_works_until_require_ml_dsa_is_back_on() {
     let dir = scratch("mldsa-fleet");
     let pki = Pki::new(&dir);
     let old_devices = classical_ca(&pki, "classical device CA", "device-ca.pem");
     let old_callers = classical_ca(&pki, "classical caller CA", "caller-ca.pem");
-    let env = start_relay(&pki, &dir).await;
+    let weak_devices = classical_ca_with(&pki, "P-256 device CA", "device-ca.pem", p256());
+    let env = start_relay_with(&pki, &dir, MIGRATING).await;
 
-    // The fleet: rotated, not yet rotated (each classical key type), and
-    // the two halfway states.
+    // The fleet: rotated, not yet rotated (each key type above the floor),
+    // and the two halfway states.
     let pq = pki.device("laptop-pq", None);
-    let p256 = leaf(
-        &pki,
-        "laptop-p256",
-        "laptop-p256",
-        &KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap(),
-        &old_devices,
-    );
+    let p384_old = leaf(&pki, "laptop-p384", "laptop-p384", &p384(), &old_devices);
+    let rsa = leaf(&pki, "laptop-rsa", "laptop-rsa", &rsa_3072(), &old_devices);
+    let pq_under_old = leaf(&pki, "laptop-half", "laptop-half", &new_key(), &old_devices);
+    let p384_under_pq = leaf(&pki, "laptop-hsm", "laptop-hsm", &p384(), &pki.device_ca);
+    let fleet = [&pq, &p384_old, &rsa, &pq_under_old, &p384_under_pq];
+    for m in fleet {
+        let got = as_machine(&pki, env.port, m).await;
+        assert!(is(&got, ACCEPTED), "{m:?}: {got:?}");
+    }
+
+    // Below the floor even now: refused, naming the setting and the floor.
+    let p256_old = leaf(&pki, "laptop-p256", "laptop-p256", &p256(), &old_devices);
     let ed = leaf(
         &pki,
         "laptop-ed",
@@ -302,48 +349,73 @@ async fn a_mixed_fleet_works_until_require_ml_dsa_refuses_the_classical_part() {
         &KeyPair::generate_for(&PKCS_ED25519).unwrap(),
         &old_devices,
     );
-    let rsa = leaf(&pki, "laptop-rsa", "laptop-rsa", &rsa_key(), &old_devices);
-    let pq_under_old = leaf(&pki, "laptop-half", "laptop-half", &new_key(), &old_devices);
-    let p384_under_pq = leaf(
+    let rsa_short = leaf(
         &pki,
-        "laptop-hsm",
-        "laptop-hsm",
-        &KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap(),
-        &pki.device_ca,
+        "laptop-rsa2k",
+        "laptop-rsa2k",
+        &rsa_2048(),
+        &old_devices,
     );
-    let fleet = [&pq, &p256, &ed, &rsa, &pq_under_old, &p384_under_pq];
-    for m in fleet {
-        let got = as_machine(&pki, env.port, m).await;
-        assert!(is(&got, ACCEPTED), "{m:?}: {got:?}");
+    let under_p256 = leaf(
+        &pki,
+        "laptop-weakca",
+        "laptop-weakca",
+        &p384(),
+        &weak_devices,
+    );
+    let below = [
+        (&p256_old, "key is ECDSA P-256"),
+        (&ed, "key is Ed25519"),
+        (&rsa_short, "key is RSA of 2048 bits"),
+        (&under_p256, "signed with ECDSA with SHA-256 by its CA"),
+    ];
+    for (m, why) in below {
+        let (status, body) = get_as(&pki, env.port, m, MACHINE_ROUTE).await;
+        assert_eq!(status, 403, "{m:?}: {body}");
+        assert_eq!(body["error"], "bad_device_certificate", "{body}");
+        let msg = body["message"].as_str().unwrap_or_default();
+        assert!(
+            msg.contains("require_ml_dsa is off")
+                && msg.contains("classical floor")
+                && msg.contains(why),
+            "{m:?}: {msg}"
+        );
     }
 
-    // Callers of both kinds reach machines of both kinds end to end.
+    // Callers of both kinds reach machines of both kinds end to end, with
+    // --allow-classical where a classical machine is involved.
     let pq_caller = pki.caller(CALLER, None); // the default: ML-DSA-65
-    let old_caller = leaf(
-        &pki,
-        "it-old",
-        "caller-it-old",
-        &KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap(),
-        &old_callers,
-    );
+    let old_caller = leaf(&pki, "it-old", "caller-it-old", &p384(), &old_callers);
+    let weak_caller = leaf(&pki, "it-weak", "caller-it-weak", &p256(), &old_callers);
     let mut a = start_laptop(&pki, "laptop-pq", env.port, pq.clone()).await;
-    let mut b = start_laptop(&pki, "laptop-p256", env.port, p256.clone()).await;
+    let mut b = start_laptop(&pki, "laptop-p384", env.port, p384_old.clone()).await;
     a.wait_connected().await;
     b.wait_connected().await;
     for (caller, machine) in [
         (&pq_caller, "laptop-pq"),
-        (&pq_caller, "laptop-p256"),
+        (&pq_caller, "laptop-p384"),
         (&old_caller, "laptop-pq"),
-        (&old_caller, "laptop-p256"),
+        (&old_caller, "laptop-p384"),
     ] {
-        let route = pki.route_as(caller, machine);
+        let route = classical_route(&pki, caller, machine);
         let mut c = Caller::start_with(&pki, env.port, machine, |o| o.relay = Some(route));
         let r = c.call(1, "initialize", json!({"protocolVersion": 1})).await;
         assert!(r.get("result").is_some(), "{caller:?} to {machine}: {r}");
     }
+    // A caller below the floor is refused.
+    let (status, body) = get_as(&pki, env.port, &weak_caller, "/relay/v1/tunnel/laptop-pq").await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(body["error"], "bad_caller_certificate", "{body}");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("key is ECDSA P-256"),
+        "{body}"
+    );
 
-    // Before turning it on, the operator sees what is still classical: each
-    // machine's key type, a count, and the callers in the audit.
+    // Before turning it back on, the operator sees what is still classical:
+    // each machine's key type, a count, and the callers in the audit.
     let (status, list) = request(&pki, env.port, "GET", "/relay/v1/machines", ADMIN, None).await;
     assert_eq!(status, 200, "{list}");
     let machine = |name: &str| {
@@ -357,17 +429,17 @@ async fn a_mixed_fleet_works_until_require_ml_dsa_refuses_the_classical_part() {
     };
     assert_eq!(machine("laptop-pq")["key_algorithm"], "ML-DSA-65");
     assert_eq!(machine("laptop-pq")["ml_dsa"], true);
-    assert_eq!(machine("laptop-p256")["key_algorithm"], "ECDSA");
-    assert_eq!(machine("laptop-p256")["ml_dsa"], false);
+    assert_eq!(machine("laptop-p384")["key_algorithm"], "ECDSA");
+    assert_eq!(machine("laptop-p384")["ml_dsa"], false);
     // Pinned by a request, never online: not known yet.
-    assert_eq!(machine("laptop-ed")["ml_dsa"], Value::Null);
+    assert_eq!(machine("laptop-rsa")["ml_dsa"], Value::Null);
     assert_eq!(
         list["certificates"],
-        json!({"ml_dsa": 1, "classical": 1, "unknown": 4}),
+        json!({"ml_dsa": 1, "classical": 1, "unknown": 3}),
         "{list}"
     );
     assert!(
-        env.audit_has("machine_online", |e| e["machine"] == "laptop-p256"
+        env.audit_has("machine_online", |e| e["machine"] == "laptop-p384"
             && e["key_algorithm"] == "ECDSA"
             && e["ml_dsa"] == false)
     );
@@ -379,15 +451,15 @@ async fn a_mixed_fleet_works_until_require_ml_dsa_refuses_the_classical_part() {
         && e["caller_ml_dsa"] == true));
 
     // A classical caller's session, open across the switch.
-    let route = pki.route_as(&old_caller, "laptop-pq");
+    let route = classical_route(&pki, &old_caller, "laptop-pq");
     let mut held = Caller::start_with(&pki, env.port, "laptop-pq", |o| o.relay = Some(route));
     let r = held
         .call(1, "initialize", json!({"protocolVersion": 1}))
         .await;
     assert!(r.get("result").is_some(), "{r}");
 
-    // Every device has rotated, says the operator: require ML-DSA.
-    reload(&env, &pki, "require_ml_dsa: true\n");
+    // Every device has rotated, says the operator: back to the default.
+    reload(&env, &pki, "");
     eventually("the classical caller's session is cut", || {
         env.audit_has("session_closed", |e| {
             e["caller"] == "it-old" && e["reason"] == "caller_not_ml_dsa"
@@ -399,11 +471,11 @@ async fn a_mixed_fleet_works_until_require_ml_dsa_refuses_the_classical_part() {
         env.relay
             .machines()
             .iter()
-            .any(|m| m.machine == "laptop-p256" && !m.online)
+            .any(|m| m.machine == "laptop-p384" && !m.online)
     })
     .await;
     assert!(
-        env.audit_has("machine_offline", |e| e["machine"] == "laptop-p256"
+        env.audit_has("machine_offline", |e| e["machine"] == "laptop-p384"
             && e["reason"] == "not_ml_dsa")
     );
     assert!(
@@ -419,18 +491,19 @@ async fn a_mixed_fleet_works_until_require_ml_dsa_refuses_the_classical_part() {
     let got = as_machine(&pki, env.port, &pq).await;
     assert!(is(&got, ACCEPTED), "{got:?}");
     for (m, why) in [
-        (&p256, "key is ECDSA"),
-        (&ed, "key is Ed25519"),
+        (&p384_old, "key is ECDSA"),
         (&rsa, "key is RSA"),
         (&pq_under_old, "is signed with ECDSA with SHA-384 by its CA"),
         (&p384_under_pq, "key is ECDSA"),
+        (&p256_old, "key is ECDSA"),
+        (&ed, "key is Ed25519"),
     ] {
         let (status, body) = get_as(&pki, env.port, m, MACHINE_ROUTE).await;
         assert_eq!(status, 403, "{m:?}: {body}");
         assert_eq!(body["error"], "bad_device_certificate", "{body}");
         let msg = body["message"].as_str().unwrap_or_default();
         assert!(
-            msg.contains("require_ml_dsa") && msg.contains(why),
+            msg.contains("require_ml_dsa is on") && msg.contains(why),
             "{m:?}: {msg}"
         );
     }
@@ -451,42 +524,101 @@ async fn a_mixed_fleet_works_until_require_ml_dsa_refuses_the_classical_part() {
     let r = c.call(1, "initialize", json!({"protocolVersion": 1})).await;
     assert!(r.get("result").is_some(), "{r}");
 
-    // And off again: the classical machines are back.
-    reload(&env, &pki, "");
-    let got = as_machine(&pki, env.port, &ed).await;
+    // And off again: the classical machines above the floor are back, the
+    // ones below it are not.
+    reload(&env, &pki, MIGRATING);
+    let got = as_machine(&pki, env.port, &rsa).await;
     assert!(is(&got, ACCEPTED), "{got:?}");
+    let (status, _) = get_as(&pki, env.port, &ed, MACHINE_ROUTE).await;
+    assert_eq!(status, 403);
     drop(a);
 }
 
 // ---- a caller's own check ----
 
+/// A machine for a caller's check: name, key, issuer, and the refusals
+/// expected with ML-DSA required and under the floor.
+type Case<'a> = (
+    &'a str,
+    &'a KeyPair,
+    &'a Issuer<'static, KeyPair>,
+    Option<&'a str>,
+    Option<&'a str>,
+);
+
 #[tokio::test]
-async fn a_caller_with_require_ml_dsa_refuses_a_classical_machine_certificate() {
+async fn a_caller_refuses_a_classical_machine_by_default_and_one_below_the_floor_always() {
     let dir = scratch("mldsa-caller");
     let pki = Pki::new(&dir);
     let old_devices = classical_ca(&pki, "classical device CA", "device-ca.pem");
+    let weak_devices = classical_ca_with(&pki, "P-256 device CA", "device-ca.pem", p256());
+    let rsa_devices = classical_ca_with(&pki, "RSA device CA", "device-ca.pem", rsa_3072());
     let roots = pem_certs(&pki.dir.join("device-ca.pem"));
-    let machines = [
-        ("laptop-pq", pki.device("laptop-pq", None), None),
+    let ed_key = KeyPair::generate_for(&PKCS_ED25519).unwrap();
+    let p521 = KeyPair::generate_for(&PKCS_ECDSA_P521_SHA512).unwrap();
+    // (name, key, issuer, refused with ML-DSA required, refused under the floor)
+    let machines: [Case; 9] = [
+        ("laptop-pq", &new_key(), &pki.device_ca, None, None),
         (
-            "laptop-p256",
-            leaf(
-                &pki,
-                "laptop-p256",
-                "laptop-p256",
-                &KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap(),
-                &old_devices,
-            ),
+            "laptop-p384",
+            &p384(),
+            &old_devices,
             Some("key is ECDSA"),
+            None,
+        ),
+        (
+            "laptop-p521",
+            &p521,
+            &old_devices,
+            Some("key is ECDSA"),
+            None,
+        ),
+        (
+            "laptop-rsa3k",
+            &rsa_3072(),
+            &rsa_devices,
+            Some("key is RSA"),
+            None,
         ),
         (
             "laptop-half",
-            leaf(&pki, "laptop-half", "laptop-half", &new_key(), &old_devices),
+            &new_key(),
+            &old_devices,
             Some("is signed with ECDSA with SHA-384 by its CA"),
+            None,
+        ),
+        (
+            "laptop-p256",
+            &p256(),
+            &old_devices,
+            Some("key is ECDSA"),
+            Some("key is ECDSA P-256"),
+        ),
+        (
+            "laptop-ed",
+            &ed_key,
+            &old_devices,
+            Some("key is Ed25519"),
+            Some("key is Ed25519"),
+        ),
+        (
+            "laptop-rsa2k",
+            &rsa_2048(),
+            &old_devices,
+            Some("key is RSA"),
+            Some("key is RSA of 2048 bits"),
+        ),
+        (
+            "laptop-weakca",
+            &p384(),
+            &weak_devices,
+            Some("key is ECDSA"),
+            Some("signed with ECDSA with SHA-256 by its CA"),
         ),
     ];
-    for (name, cert, refused) in machines {
-        for require in [false, true] {
+    for (name, key, issuer, on, off) in machines {
+        let cert = leaf(&pki, name, name, key, issuer);
+        for require in [true, false] {
             let client = actp_proto::e2e::client_config_with(
                 &roots,
                 &[],
@@ -505,20 +637,51 @@ async fn a_caller_with_require_ml_dsa_refuses_a_classical_machine_certificate() 
                 tokio_rustls::TlsConnector::from(client).connect(actp_proto::e2e::server_name(), a),
                 tokio_rustls::TlsAcceptor::from(server).accept(b),
             );
-            match (require, refused) {
-                (true, Some(why)) => {
+            let (refused, setting) = if require {
+                (
+                    on,
+                    "ML-DSA only (the default; --allow-classical turns it off)",
+                )
+            } else {
+                (off, "the classical floor (--allow-classical)")
+            };
+            match refused {
+                Some(why) => {
                     let e = c.unwrap_err().to_string();
                     assert!(
-                        e.contains("--require-ml-dsa") && e.contains(why),
-                        "{name}: {e}"
+                        e.contains(setting) && e.contains(why),
+                        "{name} (require {require}): {e}"
                     );
                 }
-                _ => {
+                None => {
                     c.unwrap();
                 }
             }
         }
     }
+    // client_config is the default: ML-DSA required.
+    let half = (
+        pki.dir.join("laptop-half.pem"),
+        pki.dir.join("laptop-half.key"),
+    );
+    let client = actp_proto::e2e::client_config(
+        &roots,
+        &[],
+        actp_proto::e2e::MachineName::Cn,
+        "laptop-half",
+    )
+    .unwrap();
+    let server = actp_proto::e2e::server_config(
+        pem_certs(&half.0),
+        PrivateKeyDer::from_pem_file(&half.1).unwrap(),
+    )
+    .unwrap();
+    let (a, b) = tokio::io::duplex(64 * 1024);
+    let (c, _) = tokio::join!(
+        tokio_rustls::TlsConnector::from(client).connect(actp_proto::e2e::server_name(), a),
+        tokio_rustls::TlsAcceptor::from(server).accept(b),
+    );
+    assert!(c.is_err());
 }
 
 // ---- key continuity across the change ----
@@ -528,45 +691,51 @@ async fn a_machine_moves_from_a_classical_key_to_ml_dsa_with_continuity() {
     let dir = scratch("mldsa-rekey");
     let pki = Pki::new(&dir);
     let old_devices = classical_ca(&pki, "classical device CA", "device-ca.pem");
-    let env = start_relay(&pki, &dir).await;
+    let env = start_relay_with(&pki, &dir, MIGRATING).await;
     let rekey = "/relay/v1/rekey";
 
-    // On a classical certificate today, pinned.
-    let old = leaf(
-        &pki,
-        "laptop-a",
-        "old",
-        &KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap(),
-        &old_devices,
-    );
+    // On a classical (hardware P-384) certificate today, pinned.
+    let old = leaf(&pki, "laptop-a", "old", &p384(), &old_devices);
     assert!(is(&as_machine(&pki, env.port, &old).await, ACCEPTED));
 
+    // Continuity to a certificate below the floor is refused even now.
+    let weak = leaf(&pki, "laptop-a", "weak", &p256(), &old_devices);
+    let n = nonce(&pki, env.port, &old).await;
+    let (s, b) = post_as(
+        &pki,
+        env.port,
+        &old,
+        rekey,
+        proof(&weak, &old, "laptop-a", &n, &n),
+    )
+    .await;
+    assert_eq!(
+        (s, b["error"].as_str()),
+        (403, Some("rekey_certificate_below_floor")),
+        "{b}"
+    );
+
     // The MDM issues an ML-DSA-65 certificate under the new root; the old
-    // ECDSA key vouches for it.
+    // ECDSA P-384 key vouches for it.
     let next = leaf(&pki, "laptop-a", "next", &new_key(), &pki.device_ca);
     let n = nonce(&pki, env.port, &old).await;
     let p = proof(&next, &old, "laptop-a", &n, &n);
     assert_eq!(
         p["scheme"],
-        u16::from(SignatureScheme::ECDSA_NISTP256_SHA256)
+        u16::from(SignatureScheme::ECDSA_NISTP384_SHA384)
     );
     let (s, b) = post_as(&pki, env.port, &old, rekey, p).await;
     assert_eq!(s, 200, "{b}");
     assert!(is(&as_machine(&pki, env.port, &next).await, ACCEPTED));
     assert!(is(&as_machine(&pki, env.port, &old).await, KEY_CHANGED));
 
-    // The switch: the machine is on ML-DSA, so nothing changes for it.
-    reload(&env, &pki, "require_ml_dsa: true\n");
+    // The switch back to the default: the machine is on ML-DSA, so nothing
+    // changes for it.
+    reload(&env, &pki, "");
     assert!(is(&as_machine(&pki, env.port, &next).await, ACCEPTED));
 
     // A classical key cannot come back through continuity...
-    let classical = leaf(
-        &pki,
-        "laptop-a",
-        "p384",
-        &KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap(),
-        &pki.device_ca,
-    );
+    let classical = leaf(&pki, "laptop-a", "p384", &p384(), &pki.device_ca);
     let n = nonce(&pki, env.port, &next).await;
     let (s, b) = post_as(
         &pki,
@@ -600,24 +769,18 @@ async fn a_machine_moves_from_a_classical_key_to_ml_dsa_with_continuity() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_running_machine_rotates_itself_from_ecdsa_to_ml_dsa() {
+async fn a_running_machine_rotates_itself_from_ecdsa_p384_to_ml_dsa() {
     let dir = scratch("mldsa-rotate");
     let pki = Pki::new(&dir);
     let old_devices = classical_ca(&pki, "classical device CA", "device-ca.pem");
-    let env = start_relay(&pki, &dir).await;
-    let cert = leaf(
-        &pki,
-        "laptop-a",
-        "current",
-        &KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap(),
-        &old_devices,
-    );
+    let env = start_relay_with(&pki, &dir, MIGRATING).await;
+    let cert = leaf(&pki, "laptop-a", "current", &p384(), &old_devices);
     let files = actp_server::config::Relay {
         url: format!("wss://127.0.0.1:{}", env.port),
         cert: cert.0.to_string_lossy().into_owned(),
         key: cert.1.to_string_lossy().into_owned(),
         ca: pki.dir.join("relay-ca.pem").to_string_lossy().into_owned(),
-        require_ml_dsa: false,
+        require_ml_dsa: true,
     };
     let mut laptop = start_laptop_full(&pki, "laptop-a", env.port, cert.clone(), "", None, |o| {
         o.continuity = Some(files.clone());
@@ -647,8 +810,8 @@ async fn a_running_machine_rotates_itself_from_ecdsa_to_ml_dsa() {
         None,
         "the machine's certificate is ML-DSA now"
     );
-    // So the switch leaves it online.
-    reload(&env, &pki, "require_ml_dsa: true\n");
+    // So the switch back to the default leaves it online.
+    reload(&env, &pki, "");
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(
         env.relay
@@ -817,8 +980,36 @@ async fn connect(port: u16, tls: Arc<rustls::ClientConfig>) -> Result<(), String
         .map_err(|e| e.to_string())
 }
 
+/// A TLS server presenting the relay certificate in the PKI folder, as a
+/// relay that could not start would: for the clients' own checks.
+async fn bare_server(pki: &Pki) -> u16 {
+    let cfg = rustls::ServerConfig::builder_with_provider(actp_proto::tls::provider(
+        actp_proto::tls::Hop::Edge,
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        pem_certs(&pki.dir.join("relay.pem")),
+        PrivateKeyDer::from_pem_file(pki.dir.join("relay.key")).unwrap(),
+    )
+    .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(cfg));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let _ = acceptor.accept(tcp).await;
+            });
+        }
+    });
+    port
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn machines_and_callers_that_require_ml_dsa_check_the_relays_certificate_too() {
+async fn machines_and_callers_check_the_relays_certificate_too() {
     let dir = scratch("mldsa-relay-cert");
     let pki = Pki::new(&dir);
     let device = pki.device("laptop-a", None);
@@ -848,12 +1039,10 @@ async fn machines_and_callers_that_require_ml_dsa_check_the_relays_certificate_t
         .relay_tls
     };
 
-    // A relay on a classical (ECDSA) certificate under the ML-DSA root.
-    relay_cert(
-        &pki,
-        KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap(),
-    );
-    let env = start_relay(&pki, &dir).await;
+    // A relay on an ECDSA P-384 certificate under the ML-DSA root, with
+    // require_ml_dsa off: only clients that allow classical take it.
+    relay_cert(&pki, p384());
+    let env = start_relay_with(&pki, &dir, MIGRATING).await;
     connect(env.port, machine_tls(false)).await.unwrap();
     connect(env.port, caller_tls(false)).await.unwrap();
     let e = connect(env.port, machine_tls(true)).await.unwrap_err();
@@ -864,10 +1053,27 @@ async fn machines_and_callers_that_require_ml_dsa_check_the_relays_certificate_t
     );
     let e = connect(env.port, caller_tls(true)).await.unwrap_err();
     assert!(
-        e.contains("the relay's certificate is refused under --require-ml-dsa"),
+        e.contains("the relay's certificate is refused under ML-DSA only (the default"),
         "{e}"
     );
     drop(env);
+
+    // Below the floor (P-256), clients refuse it even with ML-DSA not
+    // required. No relay would start on it, so a bare server presents it.
+    relay_cert(&pki, p256());
+    let port = bare_server(&pki).await;
+    let e = connect(port, machine_tls(false)).await.unwrap_err();
+    assert!(
+        e.contains("refused under the classical floor (require_ml_dsa is off)")
+            && e.contains("key is ECDSA P-256"),
+        "{e}"
+    );
+    let e = connect(port, caller_tls(false)).await.unwrap_err();
+    assert!(
+        e.contains("refused under the classical floor (--allow-classical)")
+            && e.contains("key is ECDSA P-256"),
+        "{e}"
+    );
 
     // An ML-DSA-65 relay certificate: taken either way.
     relay_cert(&pki, new_key());
@@ -876,6 +1082,37 @@ async fn machines_and_callers_that_require_ml_dsa_check_the_relays_certificate_t
         connect(env.port, machine_tls(require)).await.unwrap();
         connect(env.port, caller_tls(require)).await.unwrap();
     }
+    // The OS trust store holds no ML-DSA roots: without a private CA,
+    // machines and callers that require ML-DSA refuse to start.
+    let e = actp_client::RelayRoute::from_files_with(
+        "laptop-a",
+        &caller.0,
+        &caller.1,
+        None,
+        &pki.dir.join("device-ca.pem"),
+        &[],
+        actp_proto::e2e::MachineName::Cn,
+        true,
+    )
+    .err()
+    .unwrap();
+    assert!(
+        e.contains("--relay-ca") && e.contains("private ML-DSA CA"),
+        "{e}"
+    );
+    let e = actp_server::relay::client_tls(&actp_server::config::Relay {
+        url: String::new(),
+        cert: device.0.to_string_lossy().into_owned(),
+        key: device.1.to_string_lossy().into_owned(),
+        ca: String::new(),
+        require_ml_dsa: true,
+    })
+    .unwrap_err()
+    .to_string();
+    assert!(
+        e.contains("relay ca") && e.contains("private ML-DSA CA"),
+        "{e}"
+    );
     // The usual check still comes first: an unknown root says so.
     let other = scratch("mldsa-relay-cert-other");
     let stranger = Pki::new(&other);
@@ -892,9 +1129,106 @@ async fn machines_and_callers_that_require_ml_dsa_check_the_relays_certificate_t
     .unwrap();
     let e = connect(env.port, route.relay_tls).await.unwrap_err();
     assert!(
-        e.contains("invalid peer certificate") && !e.contains("require"),
+        e.contains("invalid peer certificate") && !e.contains("refused under"),
         "{e}"
     );
+}
+
+#[test]
+fn the_relay_refuses_to_start_on_a_certificate_of_its_own_that_falls_short() {
+    let dir = scratch("mldsa-relay-start");
+    let pki = Pki::new(&dir);
+    let setup = |extra: &str| {
+        let cfg = actp_relay::config::Config::parse(&relay_yaml(&pki, &dir, extra)).unwrap();
+        actp_relay::tls::server_config(&cfg)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    };
+    // ML-DSA-65 (the test default): starts.
+    setup("").unwrap();
+    // P-384: only with require_ml_dsa off.
+    relay_cert(&pki, p384());
+    let e = setup("").unwrap_err();
+    assert!(
+        e.contains("tls_cert") && e.contains("require_ml_dsa is on") && e.contains("key is ECDSA"),
+        "{e}"
+    );
+    setup(MIGRATING).unwrap();
+    // Below the floor: never.
+    for (key, why) in [
+        (p256(), "key is ECDSA P-256"),
+        (
+            KeyPair::generate_for(&PKCS_ED25519).unwrap(),
+            "key is Ed25519",
+        ),
+        (rsa_2048(), "key is RSA of 2048 bits"),
+    ] {
+        relay_cert(&pki, key);
+        let e = setup(MIGRATING).unwrap_err();
+        assert!(
+            e.contains("tls_cert") && e.contains("classical floor") && e.contains(why),
+            "{e}"
+        );
+    }
+}
+
+#[test]
+fn the_classical_floor_judges_every_key_and_signature_up_to_the_root() {
+    use actp_proto::pki::{below_floor, check};
+    // A leaf with `key` under a fresh self-signed CA with `ca_key`.
+    let chain = |ca_key: KeyPair, key: KeyPair| -> Vec<CertificateDer<'static>> {
+        let (p, k, _) = ca_with("floor CA", ca_key);
+        let issuer = Issuer::new(p, k);
+        let mut p = CertificateParams::new(Vec::<String>::new()).unwrap();
+        p.distinguished_name.push(DnType::CommonName, "laptop");
+        vec![p.signed_by(&key, &issuer).unwrap().der().clone()]
+    };
+    let ok = [
+        chain(new_key(), new_key()),
+        chain(p384(), p384()),
+        chain(p384(), new_key()),
+        chain(new_key(), p384()),
+        chain(
+            KeyPair::generate_for(&PKCS_ECDSA_P521_SHA512).unwrap(),
+            KeyPair::generate_for(&PKCS_ECDSA_P521_SHA512).unwrap(),
+        ),
+        chain(rsa_3072(), rsa_3072()),
+    ];
+    for c in &ok {
+        assert_eq!(below_floor(c), None);
+        assert_eq!(check(c, false), None);
+    }
+    assert_eq!(check(&ok[0], true), None);
+    assert!(
+        check(&ok[1], true)
+            .unwrap()
+            .contains("key is ECDSA, not ML-DSA")
+    );
+    for (c, why) in [
+        (chain(p384(), p256()), "key is ECDSA P-256"),
+        (
+            chain(p384(), KeyPair::generate_for(&PKCS_ED25519).unwrap()),
+            "key is Ed25519",
+        ),
+        (chain(p384(), rsa_2048()), "key is RSA of 2048 bits"),
+        (
+            chain(p256(), p384()),
+            "signed with ECDSA with SHA-256 by its CA",
+        ),
+        (
+            chain(KeyPair::generate_for(&PKCS_ED25519).unwrap(), p384()),
+            "signed with Ed25519 by its CA",
+        ),
+        (
+            chain(rsa_2048(), p384()),
+            "signed with RSA with SHA-256 by an RSA key of 2048 bits",
+        ),
+    ] {
+        let e = below_floor(&c).unwrap();
+        assert!(e.contains(why) && e.contains("classical floor"), "{e}");
+        assert_eq!(check(&c, false), Some(e));
+    }
+    assert_eq!(below_floor(&[]).as_deref(), Some("no certificate"));
 }
 
 // ---- which reason comes first ----
@@ -908,7 +1242,7 @@ async fn a_revoked_classical_certificate_is_refused_as_revoked() {
     p.distinguished_name.push(DnType::CommonName, "laptop-old");
     p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
     p.serial_number = Some(rcgen::SerialNumber::from(77u64));
-    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+    let key = p384();
     let cert = p.signed_by(&key, &old_devices).unwrap();
     let old = (
         pki.dir.join("laptop-old.pem"),
@@ -924,7 +1258,7 @@ async fn a_revoked_classical_certificate_is_refused_as_revoked() {
             yaml_path(&pki.crl_by(&old_devices, "old.crl", revoked, false)),
         )
     };
-    let env = start_relay_with(&pki, &dir, &crls(&[])).await;
+    let env = start_relay_with(&pki, &dir, &format!("{}{MIGRATING}", crls(&[]))).await;
 
     // One connection, open before and after the reload.
     let tls = device_tls(&pki, env.port, &old).await;

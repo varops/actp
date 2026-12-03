@@ -1,8 +1,9 @@
 //! `ACROPOLIS_TLS_KEX` ([`actp_proto::tls`]) in real handshakes: `pq-only`
-//! (the default) refuses a peer without X25519MLKEM768 and says so, naming
-//! the setting; `prefer-pq` falls back to classical; and against a
-//! post-quantum peer both agree on X25519MLKEM768. Plus the check that
-//! `actp tls-check` and `actp-relay tls-check` print.
+//! (the default on every hop, the edge included) refuses a peer without
+//! X25519MLKEM768 and says so, naming the setting; `prefer-pq` falls back
+//! to classical; and against a post-quantum peer both agree on
+//! X25519MLKEM768. Plus the check that `actp tls-check` and `actp-relay
+//! tls-check` print.
 
 mod common;
 
@@ -34,12 +35,36 @@ async fn tls_server(
     u16,
     tokio::sync::mpsc::UnboundedReceiver<Result<NamedGroup, std::io::Error>>,
 ) {
+    tls_server_as(pki, "relay", provider, versions).await
+}
+
+/// An ECDSA P-384 server certificate under the relay CA, as `<name>.pem`:
+/// TLS 1.2 cannot sign with ML-DSA.
+fn p384_leaf(pki: &Pki, name: &str) {
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+    let mut p = rcgen::CertificateParams::new(vec!["127.0.0.1".to_string()]).unwrap();
+    p.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+    let cert = p.signed_by(&key, &pki.relay_ca).unwrap();
+    std::fs::write(pki.dir.join(format!("{name}.pem")), cert.pem()).unwrap();
+    std::fs::write(pki.dir.join(format!("{name}.key")), key.serialize_pem()).unwrap();
+}
+
+/// [`tls_server`] with the certificate `<cert>.pem` from the PKI folder.
+async fn tls_server_as(
+    pki: &Pki,
+    cert: &str,
+    provider: Arc<CryptoProvider>,
+    versions: &[&'static rustls::SupportedProtocolVersion],
+) -> (
+    u16,
+    tokio::sync::mpsc::UnboundedReceiver<Result<NamedGroup, std::io::Error>>,
+) {
     let certs: Vec<CertificateDer<'static>> =
-        CertificateDer::pem_file_iter(pki.dir.join("relay.pem"))
+        CertificateDer::pem_file_iter(pki.dir.join(format!("{cert}.pem")))
             .unwrap()
             .map(|c| c.unwrap())
             .collect();
-    let key = PrivateKeyDer::from_pem_file(pki.dir.join("relay.key")).unwrap();
+    let key = PrivateKeyDer::from_pem_file(pki.dir.join(format!("{cert}.key"))).unwrap();
     let cfg = rustls::ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(versions)
         .unwrap()
@@ -130,7 +155,8 @@ async fn a_classical_only_server_works_with_prefer_pq_and_is_refused_by_pq_only(
 async fn a_tls12_only_server_is_refused_by_pq_only_with_the_setting_named() {
     let dir = scratch("kex-tls12");
     let pki = Pki::new(&dir);
-    let (port, _) = tls_server(&pki, classical(), &[&rustls::version::TLS12]).await;
+    p384_leaf(&pki, "tls12");
+    let (port, _) = tls_server_as(&pki, "tls12", classical(), &[&rustls::version::TLS12]).await;
     let got = handshake(port, machine_tls(&pki, KexPolicy::PreferPq))
         .await
         .unwrap();
@@ -260,10 +286,11 @@ async fn the_check_prints_version_group_and_verdict_per_upstream() {
             },
         ]
     };
+    // Unset is pq-only at the edge too: the classical issuer fails.
     for (set, all_ok) in [
         (Some(KexPolicy::PqOnly), false),
         (Some(KexPolicy::PreferPq), true),
-        (None, true),
+        (None, false),
     ] {
         let ups = upstreams(set);
         let (ok, out) = tokio::task::spawn_blocking(move || {
@@ -336,20 +363,18 @@ async fn the_relay_binary_checks_its_issuer_and_refuses_an_unknown_setting() {
         "{stdout}"
     );
 
-    // The issuer may be someone else's (a cloud load balancer): unset,
-    // the relay reaches it under prefer-pq; set to pq-only, it fails.
+    // An issuer without ML-KEM (a cloud load balancer) fails unset and
+    // under pq-only; only prefer-pq reaches it.
     let classical_cfg = config(classical_port);
-    let out = run(&classical_cfg, None);
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(out.status.success(), "{stdout}");
-    assert!(stdout.contains("\tX25519\tOK"), "{stdout}");
-    let out = run(&classical_cfg, Some("pq-only"));
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(out.status.code(), Some(1), "{stdout}");
-    assert!(
-        stdout.contains("FAIL") && stdout.contains(SETTING),
-        "{stdout}"
-    );
+    for kex in [None, Some("pq-only")] {
+        let out = run(&classical_cfg, kex);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(1), "{kex:?}: {stdout}");
+        assert!(
+            stdout.contains("FAIL") && stdout.contains(SETTING),
+            "{kex:?}: {stdout}"
+        );
+    }
     let out = run(&classical_cfg, Some("prefer-pq"));
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{stdout}");
@@ -381,7 +406,7 @@ async fn the_machine_checks_its_relay_with_the_config_it_dials_with() {
         cert: laptop.0.to_string_lossy().into_owned(),
         key: laptop.1.to_string_lossy().into_owned(),
         ca: pki.dir.join("relay-ca.pem").to_string_lossy().into_owned(),
-        require_ml_dsa: false,
+        require_ml_dsa: true,
     };
     let ups = vec![
         actp_server::relay::tls_check_target(&relay(pq_port)).unwrap(),
@@ -409,11 +434,9 @@ async fn the_machine_checks_its_relay_with_the_config_it_dials_with() {
 }
 
 #[tokio::test]
-async fn the_relay_listener_takes_a_classical_client_unless_set_to_pq_only() {
-    // Admins reach the relay's management API and /relay/v1/stop with
-    // curl, whose TLS library may have no ML-KEM: the relay's listener is
-    // an edge hop, prefer-pq while the setting is unset. Machines and
-    // callers still get X25519MLKEM768 there, because they offer it.
+async fn the_relay_listener_refuses_a_classical_client_by_default() {
+    // The relay's listener is an edge hop, pq-only while the setting is
+    // unset: admin curl without ML-KEM needs ACROPOLIS_TLS_KEX=prefer-pq.
     let dir = scratch("kex-listener");
     let pki = Pki::new(&dir);
     let env = start_relay(&pki, &dir).await;
@@ -429,8 +452,11 @@ async fn the_relay_listener_takes_a_classical_client_unless_set_to_pq_only() {
             .with_root_certificates(roots)
             .with_no_client_auth(),
     );
-    let classical_got = handshake(env.port, curl).await.unwrap();
-    assert_eq!(classical_got.group, Some(NamedGroup::X25519));
+    let e = handshake(env.port, curl).await.unwrap_err();
+    assert!(
+        e.contains("no post-quantum key exchange") && e.contains(&format!("{SETTING}=prefer-pq")),
+        "{e}"
+    );
     assert_eq!(got.unwrap().group, Some(NamedGroup::X25519MLKEM768));
     let machine = actp_server::relay::client_tls(&actp_server::config::Relay {
         url: String::new(),
@@ -445,7 +471,7 @@ async fn the_relay_listener_takes_a_classical_client_unless_set_to_pq_only() {
             .to_string_lossy()
             .into_owned(),
         ca: pki.dir.join("relay-ca.pem").to_string_lossy().into_owned(),
-        require_ml_dsa: false,
+        require_ml_dsa: true,
     })
     .unwrap();
     let groups: Vec<NamedGroup> = machine
@@ -467,19 +493,35 @@ async fn the_relay_listener_takes_a_classical_client_unless_set_to_pq_only() {
 
 #[tokio::test]
 async fn the_relay_refuses_a_machine_without_x25519mlkem768() {
-    // Admin curl may fall back on the edge listener; a device certificate
-    // over classical key exchange may not, under the ACTP hop's default.
+    // Unset, the listener itself is pq-only: a device certificate over
+    // classical key exchange fails the handshake, before any route.
     let dir = scratch("kex-machine-classical");
     let pki = Pki::new(&dir);
     let env = start_relay(&pki, &dir).await;
     let cert = pki.device("laptop-1", None);
-    let (got, why) =
-        machine_answer(device_tls_with(&pki, env.port, &cert, classical()).await).await;
-    assert_eq!(got, (403, "bad_device_certificate".to_string()), "{why}");
+    let tls = rustls::ClientConfig::builder_with_provider(classical())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_root_certificates({
+            let mut roots = rustls::RootCertStore::empty();
+            for c in CertificateDer::pem_file_iter(pki.dir.join("relay-ca.pem")).unwrap() {
+                roots.add(c.unwrap()).unwrap();
+            }
+            roots
+        })
+        .with_client_auth_cert(
+            CertificateDer::pem_file_iter(&cert.0)
+                .unwrap()
+                .map(|c| c.unwrap())
+                .collect(),
+            PrivateKeyDer::from_pem_file(&cert.1).unwrap(),
+        )
+        .unwrap();
+    let e = handshake(env.port, Arc::new(tls)).await.unwrap_err();
     assert!(
-        why.contains("X25519MLKEM768") && why.contains(SETTING),
-        "{why}"
+        e.contains("no post-quantum key exchange") && e.contains(SETTING),
+        "{e}"
     );
-    // Nothing was pinned by the refused session: the PQ one still gets in.
+    // Nothing was pinned by the refused attempt: the PQ one still gets in.
     assert!(is(&as_machine(&pki, env.port, &cert).await, ACCEPTED));
 }

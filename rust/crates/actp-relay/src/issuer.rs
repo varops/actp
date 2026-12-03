@@ -405,8 +405,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_https_issuer_offers_post_quantum_key_exchange_first() {
-        let key = rcgen::KeyPair::generate().unwrap();
+    fn an_https_issuer_offers_post_quantum_key_exchange_only() {
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
         let ca = rcgen::CertificateParams::new(vec!["127.0.0.1".to_string()])
             .unwrap()
             .self_signed(&key)
@@ -424,9 +424,16 @@ mod tests {
         let issuer = Issuer::from_config(&cfg, Limits::new(cfg.rate));
         let _ = std::fs::remove_file(&path);
         let tls = issuer.unwrap().tls.unwrap();
-        assert_eq!(
-            tls.crypto_provider().kx_groups[0].name(),
-            rustls::NamedGroup::X25519MLKEM768
-        );
+        let groups: Vec<_> = tls
+            .crypto_provider()
+            .kx_groups
+            .iter()
+            .map(|g| g.name())
+            .collect();
+        if std::env::var_os(actp_proto::tls::SETTING).is_none() {
+            // Unset, the issuer (an edge hop) is pq-only too.
+            assert_eq!(groups, [rustls::NamedGroup::X25519MLKEM768]);
+        }
+        assert_eq!(groups[0], rustls::NamedGroup::X25519MLKEM768);
     }
 }

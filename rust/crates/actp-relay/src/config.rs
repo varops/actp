@@ -80,13 +80,12 @@ pub struct Config {
     /// renewal without that proof (at most 90; warned about at start).
     #[serde(default = "default_key_renewal_days")]
     pub machine_key_renewal_days: u64,
-    /// Off by default: device and caller certificates of every key type
-    /// (Ed25519, ECDSA, RSA, ML-DSA) are taken, so a fleet can rotate to
-    /// ML-DSA one machine at a time. On, once every device and caller has
-    /// rotated: a certificate that is not ML-DSA throughout (its key, and
-    /// every signature up to its root) is refused, and machines still on
-    /// one are cut off at the reload that turns it on.
-    #[serde(default)]
+    /// On by default: a device or caller certificate that is not ML-DSA
+    /// throughout (its key, and every signature up to its root) is refused,
+    /// and so is a relay `tls_cert` that is not (the relay refuses to
+    /// start). Off, for a migration only: classical certificates above the
+    /// floor ([`actp_proto::pki::FLOOR`]) are taken too.
+    #[serde(default = "default_true")]
     pub require_ml_dsa: bool,
     /// Device connections held at once per machine, before any becomes a
     /// stream (64).
@@ -138,6 +137,10 @@ impl std::fmt::Debug for Issuer {
             .field("timeout_seconds", &self.timeout_seconds)
             .finish()
     }
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_key_renewal_days() -> u64 {

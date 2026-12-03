@@ -67,17 +67,15 @@ pub fn rekey_message(machine: &str, nonce: &str, next_leaf: &[u8]) -> Vec<u8> {
     m
 }
 
-/// The signature schemes a continuity proof may use: one per key type a
-/// device certificate may have. ML-DSA signs the message itself (pure
-/// ML-DSA, empty context), as in TLS 1.3.
-const REKEY_SCHEMES: [rustls::SignatureScheme; 7] = [
+/// The signature schemes a continuity proof may use: ML-DSA, and ECDSA
+/// P-384 for hardware keys that cannot be ML-DSA. ML-DSA signs the message
+/// itself (pure ML-DSA, empty context), as in TLS 1.3. Ed25519, P-256 and
+/// RSA keys cannot vouch for a next certificate.
+pub const REKEY_SCHEMES: [rustls::SignatureScheme; 4] = [
     rustls::SignatureScheme::ML_DSA_65,
     rustls::SignatureScheme::ML_DSA_87,
     rustls::SignatureScheme::ML_DSA_44,
-    rustls::SignatureScheme::ED25519,
-    rustls::SignatureScheme::ECDSA_NISTP256_SHA256,
     rustls::SignatureScheme::ECDSA_NISTP384_SHA384,
-    rustls::SignatureScheme::RSA_PSS_SHA256,
 ];
 
 /// Signs `message` with `key` (a machine's device key): the scheme, as
@@ -90,9 +88,9 @@ pub fn rekey_sign(
         .key_provider
         .load_private_key(key.clone_key())
         .map_err(|e| format!("the device key: {e}"))?;
-    let signer = key
-        .choose_scheme(&REKEY_SCHEMES)
-        .ok_or("the device key's type cannot sign a continuity proof")?;
+    let signer = key.choose_scheme(&REKEY_SCHEMES).ok_or(
+        "the device key's type cannot sign a continuity proof: only ML-DSA and ECDSA P-384 can",
+    )?;
     let sig = signer.sign(message).map_err(|e| e.to_string())?;
     Ok((u16::from(signer.scheme()), sig))
 }
@@ -103,10 +101,7 @@ pub fn rekey_verify(signer: &[u8], scheme: u16, message: &[u8], signature: &[u8]
     use rustls::SignatureScheme as S;
     use webpki::aws_lc_rs as alg;
     let algorithm: &dyn rustls::pki_types::SignatureVerificationAlgorithm = match S::from(scheme) {
-        S::ED25519 => alg::ED25519,
-        S::ECDSA_NISTP256_SHA256 => alg::ECDSA_P256_SHA256,
         S::ECDSA_NISTP384_SHA384 => alg::ECDSA_P384_SHA384,
-        S::RSA_PSS_SHA256 => alg::RSA_PSS_2048_8192_SHA256_LEGACY_KEY,
         S::ML_DSA_44 => alg::ML_DSA_44,
         S::ML_DSA_65 => alg::ML_DSA_65,
         S::ML_DSA_87 => alg::ML_DSA_87,

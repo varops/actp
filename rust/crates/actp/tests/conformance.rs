@@ -1502,7 +1502,7 @@ async fn kex_setting_matches_go() {
         assert!(go.1.contains("ACROPOLIS_TLS_KEX") && go.1.contains("prefer-pq"));
     }
     // Plain HTTP to a host that is not loopback: refused by both bridges
-    // under the default pq-only, with the same message; warned about under
+    // under pq-only, the default, with the same message; warned about under
     // prefer-pq.
     let bridge = |which: Impl, kex: Option<&str>| {
         let mut cmd = std::process::Command::new(bin(which));
@@ -1525,24 +1525,19 @@ async fn kex_setting_matches_go() {
             String::from_utf8_lossy(&out.stderr).into_owned(),
         )
     };
-    let (go, rust) = (
-        bridge(Impl::Go, Some("pq-only")),
-        bridge(Impl::Rust, Some("pq-only")),
-    );
-    assert_eq!(go.0, Some(1), "{go:?}");
-    assert_eq!(rust, go);
-    assert!(
-        go.1.contains("ACROPOLIS_TLS_KEX=pq-only refuses http://agents.example.com"),
-        "{go:?}"
-    );
-    // A direct server URL is an edge hop: unset means prefer-pq, so both
-    // warn and go on.
-    for (which, kex) in [
-        (Impl::Go, None),
-        (Impl::Rust, None),
-        (Impl::Go, Some("prefer-pq")),
-        (Impl::Rust, Some("prefer-pq")),
-    ] {
+    // A direct server URL is an edge hop, pq-only unset as well.
+    for kex in [Some("pq-only"), None] {
+        let (go, rust) = (bridge(Impl::Go, kex), bridge(Impl::Rust, kex));
+        assert_eq!(go.0, Some(1), "{kex:?}: {go:?}");
+        assert_eq!(rust, go, "{kex:?}");
+        assert!(
+            go.1.contains("ACROPOLIS_TLS_KEX=pq-only refuses http://agents.example.com"),
+            "{kex:?}: {go:?}"
+        );
+    }
+    // prefer-pq warns and goes on.
+    for which in [Impl::Go, Impl::Rust] {
+        let kex = Some("prefer-pq");
         // Past the URL check, the empty token stops it.
         let (code, err) = bridge(which, kex);
         assert_eq!(code, Some(1), "{which:?}: {err}");
@@ -1564,6 +1559,6 @@ async fn kex_setting_matches_go() {
     assert!(out.status.success());
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        "ACROPOLIS_TLS_KEX unset: pq-only between ACTP programs, prefer-pq at the edge\nno TLS upstreams configured\n"
+        "ACROPOLIS_TLS_KEX unset: pq-only (every hop)\nno TLS upstreams configured\n"
     );
 }

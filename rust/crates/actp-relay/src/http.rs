@@ -251,6 +251,9 @@ async fn rekey(relay: &Relay, peer: &Peer, req: Request<Incoming>, path: &str) -
                 "rekey_certificate_not_ml_dsa" => {
                     "require_ml_dsa is on at the relay: the next certificate must be ML-DSA throughout"
                 }
+                "rekey_certificate_below_floor" => {
+                    "the next certificate is below the relay's classical floor: ML-DSA, ECDSA P-384 or P-521, or RSA of at least 3072 bits"
+                }
                 _ => "the next certificate was not taken: see the reason",
             };
             error(StatusCode::FORBIDDEN, why, message)
@@ -305,7 +308,7 @@ fn machine_of(relay: &Relay, peer: &Peer, route: &str) -> Result<String, Box<Res
             // revoked or expired one says so first.
             let classical = relay.kind(&peer.chain) == crate::tls::Kind::Classical;
             let (reason, why) = match relay.not_ml_dsa(&peer.chain).filter(|_| classical) {
-                Some(why) => ("not_ml_dsa", why),
+                Some(why) => (relay.weak_reason("not_ml_dsa", "below_floor"), why),
                 None => (
                     "certificate_invalid",
                     "the device certificate is no longer valid".to_string(),

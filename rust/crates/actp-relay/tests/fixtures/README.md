@@ -1,1 +1,1 @@
-`rsa-2048-test.key` is a throwaway RSA key generated for the tests only (ring cannot generate RSA keys). It protects nothing; secret scanners may flag it, and can ignore this folder.
+`rsa-2048-test.key` is a throwaway RSA-2048 key generated for the tests only. The tests use it to prove that RSA keys below 3072 bits are refused: by the classical floor, and as continuity proofs. It protects nothing; secret scanners may flag it, and can ignore this folder.

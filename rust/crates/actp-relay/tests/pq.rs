@@ -1,11 +1,11 @@
 //! Post-quantum key exchange on every hop ([`actp_proto::tls`]).
 //!
-//! Every TLS configuration ACTP ships, client and server, follows its
-//! hop's default while `ACROPOLIS_TLS_KEX` is unset (X25519MLKEM768 only
-//! between ACTP programs, X25519MLKEM768 first at the edge); real
-//! handshakes between them agree on it; and the device and caller
-//! certificates (ML-DSA-65, Ed25519, ECDSA P-256 and P-384, RSA) all log
-//! in and prove a machine end to end.
+//! Every TLS configuration ACTP ships, client and server, follows the
+//! default while `ACROPOLIS_TLS_KEX` is unset (X25519MLKEM768 only, over
+//! TLS 1.3, on every hop); real handshakes between them agree on it; and
+//! the device and caller certificates ACTP takes (ML-DSA-65, and with
+//! ML-DSA not required ECDSA P-384 and RSA-3072) all log in and prove a
+//! machine end to end.
 
 mod common;
 
@@ -15,28 +15,21 @@ use std::sync::Arc;
 use actp_proto::tls::Hop;
 use common::*;
 use rcgen::{
-    CertificateParams, DnType, ExtendedKeyUsagePurpose, Issuer, KeyPair, PKCS_ECDSA_P256_SHA256,
-    PKCS_ECDSA_P384_SHA384, PKCS_ED25519,
+    CertificateParams, DnType, ExtendedKeyUsagePurpose, Issuer, KeyPair, PKCS_ECDSA_P384_SHA384,
 };
 use rustls::NamedGroup;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 
 /// The provider's first group, after checking it follows the policy of
-/// `hop` (tests run without the setting): an ACTP hop gets X25519MLKEM768
-/// only over TLS 1.3, an edge hop X25519MLKEM768 first with the classical
-/// groups after it.
+/// `hop` (tests run without the setting): every hop, the edge included,
+/// gets X25519MLKEM768 only over TLS 1.3.
 fn first_group_on(hop: Hop, provider: &rustls::crypto::CryptoProvider) -> NamedGroup {
     if std::env::var_os(actp_proto::tls::SETTING).is_none() {
         let groups: Vec<NamedGroup> = provider.kx_groups.iter().map(|g| g.name()).collect();
-        match hop {
-            Hop::Actp => {
-                assert_eq!(groups, [NamedGroup::X25519MLKEM768]);
-                for s in &provider.cipher_suites {
-                    assert_eq!(s.version().version, rustls::ProtocolVersion::TLSv1_3);
-                }
-            }
-            Hop::Edge => assert!(groups.contains(&NamedGroup::X25519), "{groups:?}"),
+        assert_eq!(groups, [NamedGroup::X25519MLKEM768], "{hop:?}");
+        for s in &provider.cipher_suites {
+            assert_eq!(s.version().version, rustls::ProtocolVersion::TLSv1_3);
         }
     }
     provider.kx_groups[0].name()
@@ -49,19 +42,18 @@ fn pem_certs(p: &Path) -> Vec<CertificateDer<'static>> {
         .collect()
 }
 
-/// One key of each type device and caller certificates use.
+/// One key of each type device and caller certificates may use: ML-DSA,
+/// and the classical floor's, taken with ML-DSA not required.
 fn keys() -> Vec<KeyPair> {
     vec![
-        KeyPair::generate_for(&PKCS_ED25519).unwrap(),
-        KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap(),
-        KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap(),
         KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap(),
-        KeyPair::from_pem_and_sign_algo(
-            include_str!("fixtures/rsa-2048-test.key"),
-            &rcgen::PKCS_RSA_SHA256,
-        )
-        .unwrap(),
+        KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap(),
+        KeyPair::generate_rsa_for(&rcgen::PKCS_RSA_SHA256, rcgen::RsaKeySize::_3072).unwrap(),
     ]
+}
+
+fn is_ml_dsa(key: &KeyPair) -> bool {
+    key.algorithm() == &rcgen::PKCS_ML_DSA_65
 }
 
 /// A client certificate for `cn` with `key`, signed by `issuer`, written as
@@ -91,7 +83,7 @@ fn machine_relay(pki: &Pki, cert: &(PathBuf, PathBuf)) -> actp_server::config::R
         cert: cert.0.to_string_lossy().into_owned(),
         key: cert.1.to_string_lossy().into_owned(),
         ca: pki.dir.join("relay-ca.pem").to_string_lossy().into_owned(),
-        require_ml_dsa: false,
+        require_ml_dsa: true,
     }
 }
 
@@ -213,7 +205,18 @@ async fn caller_and_machine_agree_post_quantum_end_to_end_with_every_key_type() 
             PrivateKeyDer::from_pem_file(&device.1).unwrap(),
         )
         .unwrap();
-        let client = pki.route(&machine).machine_tls;
+        let client = actp_client::RelayRoute::from_files_with(
+            &machine,
+            &pki.dir.join(format!("caller-{CALLER}.pem")),
+            &pki.dir.join(format!("caller-{CALLER}.key")),
+            Some(&pki.dir.join("relay-ca.pem")),
+            &pki.dir.join("device-ca.pem"),
+            &[],
+            actp_proto::e2e::MachineName::Cn,
+            is_ml_dsa(key),
+        )
+        .unwrap()
+        .machine_tls;
         let (a, b) = tokio::io::duplex(64 * 1024);
         let (c, s) = tokio::join!(
             tokio_rustls::TlsConnector::from(client).connect(actp_proto::e2e::server_name(), a),

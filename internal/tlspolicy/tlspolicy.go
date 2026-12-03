@@ -7,18 +7,14 @@
 //   - prefer-pq: Go's defaults, which offer X25519MLKEM768 first and keep
 //     the classical key exchanges and TLS 1.2 as fallback.
 //
-// Set, it applies to every hop. Unset (or empty), each hop gets its own
-// default, as in the Rust build: pq-only only where ACTP is at both ends
-// (relay mode, which the Go build does not have), prefer-pq at the edge.
-// Every Go hop is an edge hop: the server's own listener (health checks,
-// admin curl, a customer's TLS proxy in front of it) and the clients of
-// servers named by URL. So unset means prefer-pq here, and ACTP clients
-// still get X25519MLKEM768 because they offer it first.
+// Unset (or empty) means pq-only, as in the Rust build: prefer-pq is the
+// explicit escape hatch for a peer without ML-KEM (TLS inspection, an old
+// load balancer or curl).
 //
 // Any other value refuses to start, as does pq-only with
 // GODEBUG=tlsmlkem=0 (which removes X25519MLKEM768). Third-party downloads
-// (cloudflared from GitHub, which has no post-quantum key exchange) keep
-// Go's defaults: they are not ACTP hops.
+// (cloudflared from GitHub) keep Go's defaults: they are not ACTP hops, and
+// a SHA-256 pin protects them.
 package tlspolicy
 
 import (
@@ -47,9 +43,8 @@ const (
 	PQOnly Policy = "pq-only"
 	// PreferPQ leaves Go's defaults: X25519MLKEM768 first, classical fallback.
 	PreferPQ Policy = "prefer-pq"
-	// EdgeDefault is the policy of the Go build's hops, all edge hops, while
-	// the setting is unset.
-	EdgeDefault = PreferPQ
+	// Default is the policy while the setting is unset.
+	Default = PQOnly
 )
 
 // Parse reads the setting's value: "" when it is unset or empty (each hop
@@ -99,11 +94,12 @@ func effective(set, godebug string) (Policy, error) {
 	if err != nil {
 		return "", err
 	}
+	what := Setting + "=pq-only"
 	if p == "" {
-		return EdgeDefault, nil
+		p, what = Default, "pq-only (the default when "+Setting+" is unset)"
 	}
 	if p == PQOnly && GODEBUGDisablesMLKEM(godebug) {
-		return "", errors.New(Setting + "=pq-only needs X25519MLKEM768, which GODEBUG=tlsmlkem=0 turns off: remove tlsmlkem=0 from GODEBUG, or set " + Setting + "=prefer-pq")
+		return "", errors.New(what + " needs X25519MLKEM768, which GODEBUG=tlsmlkem=0 turns off: remove tlsmlkem=0 from GODEBUG, or set " + Setting + "=prefer-pq")
 	}
 	return p, nil
 }
@@ -113,7 +109,7 @@ var current = sync.OnceValues(func() (Policy, error) {
 })
 
 // Current is the policy of the process's hops: the setting when it is set,
-// prefer-pq otherwise. Read from the environment once.
+// pq-only otherwise. Read from the environment once.
 func Current() (Policy, error) { return current() }
 
 // IsSet reports whether the setting is set (not empty).
