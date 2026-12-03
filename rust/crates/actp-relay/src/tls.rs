@@ -145,7 +145,7 @@ fn verifier(
     what: &Path,
     handshake: bool,
 ) -> io::Result<Arc<dyn ClientCertVerifier>> {
-    let provider = actp_proto::tls::provider();
+    let provider = actp_proto::tls::provider(actp_proto::tls::Hop::Edge);
     let mut store = rustls::RootCertStore::empty();
     for c in roots {
         store.add(c.clone()).map_err(|e| err(what, e))?;
@@ -202,14 +202,16 @@ pub fn server_config(cfg: &Config) -> io::Result<Setup> {
     let all_crls: Vec<_> = device_crls.into_iter().chain(caller_crls).collect();
     let handshake = verifier(&all_roots, all_crls, &cfg.device_ca, true)?;
     let key = PrivateKeyDer::from_pem_file(&cfg.tls_key).map_err(|e| err(&cfg.tls_key, e))?;
-    let mut sc = rustls::ServerConfig::builder_with_provider(actp_proto::tls::provider())
-        // TLS 1.3 only: under 1.2 client certificates cross the network in the
-        // clear, naming every machine and caller to anyone watching.
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(io::Error::other)?
-        .with_client_cert_verifier(handshake)
-        .with_single_cert(certs(&cfg.tls_cert)?, key)
-        .map_err(io::Error::other)?;
+    let mut sc = rustls::ServerConfig::builder_with_provider(actp_proto::tls::provider(
+        actp_proto::tls::Hop::Edge,
+    ))
+    // TLS 1.3 only: under 1.2 client certificates cross the network in the
+    // clear, naming every machine and caller to anyone watching.
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .map_err(io::Error::other)?
+    .with_client_cert_verifier(handshake)
+    .with_single_cert(certs(&cfg.tls_cert)?, key)
+    .map_err(io::Error::other)?;
     sc.alpn_protocols = vec![b"http/1.1".to_vec()];
     // No session resumption: a resumed session would bring back a client
     // certificate without checking it against today's roots and lists.

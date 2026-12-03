@@ -6,19 +6,23 @@
 //! It is aws-lc-rs, and its key exchange follows one setting,
 //! `ACROPOLIS_TLS_KEX` ([`SETTING`]), read once per process:
 //!
-//! - `pq-only` (the default for ACTP, which controls both ends of every
-//!   hop): the hybrid post-quantum X25519MLKEM768 only, over TLS 1.3 only. A
-//!   peer without it fails the handshake, and the error says so.
+//! - `pq-only`: the hybrid post-quantum X25519MLKEM768 only, over TLS 1.3
+//!   only. A peer without it fails the handshake, and the error says so.
 //! - `prefer-pq`: X25519MLKEM768 first, the classical groups (X25519, P-256,
-//!   P-384) and TLS 1.2 as fallback. The escape hatch, for example for a
-//!   network whose TLS inspection cannot do post-quantum key exchange.
+//!   P-384) and TLS 1.2 as fallback.
 //!
-//! Any other value refuses to start ([`init`]). Traffic recorded today then
-//! cannot be decrypted later by whoever gets a quantum computer.
+//! Set, it applies to every hop. Unset (or empty), each hop gets its own
+//! default ([`Hop`]): `pq-only` where ACTP is at both ends (machines and
+//! callers to the relay, and the end-to-end TLS between them), `prefer-pq`
+//! where the other end may be someone else's (the relay's and the server's
+//! own listeners, which admins reach with curl and proxies sit in front
+//! of; a bridge's direct server URL; the issuer). ACTP clients still get
+//! X25519MLKEM768 at the edge, because they offer it first.
 //!
-//! Certificates and signatures are unchanged (Ed25519, ECDSA and RSA
-//! device, caller and server certificates); post-quantum signatures are a
-//! later step.
+//! Any other value refuses to start ([`init`]).
+//!
+//! Device, caller and server certificates are a separate matter: see
+//! docs/relay.md, "Certificates and ML-DSA".
 
 use std::error::Error as StdError;
 use std::fmt;
@@ -46,10 +50,32 @@ pub enum KexPolicy {
     PreferPq,
 }
 
-impl KexPolicy {
-    /// The policy when the setting is not set (or empty).
-    pub const DEFAULT: KexPolicy = KexPolicy::PqOnly;
+/// Which kind of hop a TLS configuration is for, which picks its policy
+/// while the setting is unset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hop {
+    /// ACTP at both ends: machines and callers to the relay (WSS, the
+    /// management API, key continuity), and the end-to-end TLS between a
+    /// caller and a machine. The relay terminates TLS itself, so no proxy
+    /// of someone else's sits in between. Unset: `pq-only`.
+    Actp,
+    /// The other end may be someone else's: the relay's and the server's
+    /// own listeners (admin curl, health checks, a customer's TLS proxy),
+    /// a bridge's direct server URL, and the issuer. Unset: `prefer-pq`.
+    Edge,
+}
 
+impl Hop {
+    /// The policy of this hop while the setting is unset.
+    pub fn default_policy(self) -> KexPolicy {
+        match self {
+            Hop::Actp => KexPolicy::PqOnly,
+            Hop::Edge => KexPolicy::PreferPq,
+        }
+    }
+}
+
+impl KexPolicy {
     /// The setting's value for this policy.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -58,27 +84,42 @@ impl KexPolicy {
         }
     }
 
-    /// The policy from the setting's value; `None` or empty is the default.
-    /// Anything else is refused, never read as the default.
-    pub fn parse(value: Option<&str>) -> Result<KexPolicy, String> {
+    /// The policy from the setting's value: `None` when it is unset or
+    /// empty (each hop then has its own default). Anything unknown is
+    /// refused, never read as a default.
+    pub fn parse(value: Option<&str>) -> Result<Option<KexPolicy>, String> {
         match value {
-            None | Some("") => Ok(KexPolicy::DEFAULT),
-            Some("pq-only") => Ok(KexPolicy::PqOnly),
-            Some("prefer-pq") => Ok(KexPolicy::PreferPq),
-            Some(other) => Err(format!(
-                "{SETTING}={other:?} is not a known value: use pq-only (the default) or prefer-pq"
-            )),
+            None | Some("") => Ok(None),
+            Some("pq-only") => Ok(Some(KexPolicy::PqOnly)),
+            Some("prefer-pq") => Ok(Some(KexPolicy::PreferPq)),
+            Some(other) => Err(unknown(Some(other))),
         }
     }
 
-    fn from_env() -> Result<KexPolicy, String> {
+    fn from_env() -> Result<Option<KexPolicy>, String> {
         match std::env::var(SETTING) {
             Ok(v) => KexPolicy::parse(Some(&v)),
             Err(std::env::VarError::NotPresent) => KexPolicy::parse(None),
-            Err(std::env::VarError::NotUnicode(_)) => Err(format!(
-                "{SETTING} is not valid UTF-8: use pq-only (the default) or prefer-pq"
-            )),
+            Err(std::env::VarError::NotUnicode(_)) => Err(unknown(None)),
         }
+    }
+}
+
+/// The refusal of an unknown value, worded exactly as the Go build words
+/// it: the value is quoted only when it is plain printable ASCII without
+/// quotes or backslashes (at most 64 characters), so both builds print the
+/// same bytes.
+fn unknown(value: Option<&str>) -> String {
+    let fix = "use pq-only or prefer-pq, or leave it unset";
+    match value {
+        Some(v)
+            if v.len() <= 64
+                && v.bytes()
+                    .all(|b| (0x20..0x7f).contains(&b) && b != b'"' && b != b'\\') =>
+        {
+            format!("{SETTING}=\"{v}\" is not a known value: {fix}")
+        }
+        _ => format!("{SETTING} holds an unknown value: {fix}"),
     }
 }
 
@@ -88,31 +129,60 @@ impl fmt::Display for KexPolicy {
     }
 }
 
-static POLICY: OnceLock<Result<KexPolicy, String>> = OnceLock::new();
+static SET: OnceLock<Result<Option<KexPolicy>, String>> = OnceLock::new();
 
-/// The process's policy, read from the environment the first time.
-pub fn policy() -> Result<KexPolicy, String> {
-    POLICY.get_or_init(KexPolicy::from_env).clone()
+/// The setting, read from the environment the first time: `None` when it
+/// is unset.
+pub fn configured() -> Result<Option<KexPolicy>, String> {
+    SET.get_or_init(KexPolicy::from_env).clone()
 }
 
-/// Reads the policy at startup and logs it once (`tls.policy`). A program
-/// refuses to start when this fails: the error names the setting and the
-/// allowed values.
-pub fn init() -> Result<KexPolicy, String> {
-    let p = policy()?;
-    tracing::info!(kex = p.as_str(), setting = SETTING, "tls.policy");
-    Ok(p)
+/// The policy for `hop` under `configured`: the setting when it is set,
+/// the hop's default otherwise.
+pub fn effective(configured: Option<KexPolicy>, hop: Hop) -> KexPolicy {
+    configured.unwrap_or(hop.default_policy())
 }
 
-/// The crypto provider for every rustls configuration ACTP builds, under
-/// the process's policy.
+/// The process's policy for `hop`.
+pub fn policy(hop: Hop) -> Result<KexPolicy, String> {
+    Ok(effective(configured()?, hop))
+}
+
+/// What the setting means for each kind of hop, in one line.
+pub fn summary(configured: Option<KexPolicy>) -> String {
+    match configured {
+        Some(p) => format!("{SETTING}={p} (every hop)"),
+        None => format!(
+            "{SETTING} unset: {} between ACTP programs, {} at the edge",
+            Hop::Actp.default_policy(),
+            Hop::Edge.default_policy()
+        ),
+    }
+}
+
+/// Reads the setting at startup and logs the policy of each kind of hop
+/// once (`tls.policy`). A program refuses to start when this fails: the
+/// error names the setting and the allowed values.
+pub fn init() -> Result<(), String> {
+    let set = configured()?;
+    tracing::info!(
+        setting = SETTING,
+        set = set.map_or("unset", KexPolicy::as_str),
+        actp = effective(set, Hop::Actp).as_str(),
+        edge = effective(set, Hop::Edge).as_str(),
+        "tls.policy"
+    );
+    Ok(())
+}
+
+/// The crypto provider for a rustls configuration of the kind `hop`.
 ///
 /// # Panics
 ///
 /// When the setting holds an unknown value. Programs call [`init`] first
 /// and refuse to start instead.
-pub fn provider() -> Arc<CryptoProvider> {
-    match policy() {
+pub fn provider(hop: Hop) -> Arc<CryptoProvider> {
+    match policy(hop) {
         Ok(p) => provider_for(p),
         Err(e) => panic!("{e}"),
     }
@@ -133,10 +203,11 @@ pub fn provider_for(policy: KexPolicy) -> Arc<CryptoProvider> {
     Arc::new(p)
 }
 
-/// `err` as text, with the setting named when it failed because the peer
-/// had no post-quantum key exchange (or no TLS 1.3) under `pq-only`.
-pub fn describe(err: &(dyn StdError + 'static)) -> String {
-    match policy().ok().and_then(|p| hint(p, err)) {
+/// `err`, from a handshake on a `hop`, as text, with the setting named when
+/// it failed because the peer had no post-quantum key exchange (or no TLS
+/// 1.3) under `pq-only`.
+pub fn describe(hop: Hop, err: &(dyn StdError + 'static)) -> String {
+    match policy(hop).ok().and_then(|p| hint(p, err)) {
         Some(h) => format!("{err}: {h}"),
         None => err.to_string(),
     }
@@ -252,6 +323,8 @@ pub enum Upstream {
     Tls {
         /// What it is, such as `relay` or `issuer`.
         what: String,
+        /// Which kind of hop, for its policy.
+        hop: Hop,
         host: String,
         port: u16,
         config: Arc<rustls::ClientConfig>,
@@ -259,6 +332,7 @@ pub enum Upstream {
     /// Reached over plain HTTP: listed so it stays visible.
     PlainHttp {
         what: String,
+        hop: Hop,
         host: String,
         port: u16,
     },
@@ -272,13 +346,15 @@ pub struct Negotiated {
 }
 
 /// Opens one TLS handshake to `host:port` with `config`, then closes it
-/// without sending anything else. Blocking. `timeout` bounds the connect
+/// without sending anything else; a failure is explained under `policy`.
+/// Blocking. `timeout` bounds the connect
 /// and each read and write, not the name lookup, which takes as long as
 /// the system resolver does.
 pub fn handshake(
     host: &str,
     port: u16,
     config: Arc<rustls::ClientConfig>,
+    policy: KexPolicy,
     timeout: Duration,
 ) -> Result<Negotiated, String> {
     let name = ServerName::try_from(host.to_string()).map_err(|e| e.to_string())?;
@@ -311,7 +387,10 @@ pub fn handshake(
             ) {
                 return Err(format!("the handshake timed out after {timeout:?}"));
             }
-            return Err(describe(&e));
+            return Err(match hint(policy, &e) {
+                Some(h) => format!("{e}: {h}"),
+                None => e.to_string(),
+            });
         }
     }
     let got = Negotiated {
@@ -324,19 +403,29 @@ pub fn handshake(
 }
 
 /// One handshake per TLS upstream, one line per upstream on `out`: what,
-/// host, TLS version, key exchange group, and OK or FAIL under `policy`.
-/// Returns whether every upstream passed.
-pub fn check(policy: KexPolicy, upstreams: &[Upstream], out: &mut dyn Write) -> io::Result<bool> {
-    writeln!(out, "{SETTING}={policy}")?;
+/// host, TLS version, key exchange group, and OK or FAIL under the policy
+/// of its hop when the setting is `configured`. Returns whether every
+/// upstream passed.
+pub fn check(
+    configured: Option<KexPolicy>,
+    upstreams: &[Upstream],
+    out: &mut dyn Write,
+) -> io::Result<bool> {
+    writeln!(out, "{}", summary(configured))?;
     if upstreams.is_empty() {
         writeln!(out, "no TLS upstreams configured")?;
     }
     let mut all_ok = true;
     for u in upstreams {
         match u {
-            Upstream::PlainHttp { what, host, port } => {
+            Upstream::PlainHttp {
+                what,
+                hop,
+                host,
+                port,
+            } => {
                 let url = format!("http://{host}:{port}");
-                match plain_url(policy, &url) {
+                match plain_url(effective(configured, *hop), &url) {
                     Ok(None) => writeln!(out, "{what}\t{host}:{port}\tplain http (no TLS)")?,
                     Ok(Some(warning)) => writeln!(
                         out,
@@ -350,26 +439,30 @@ pub fn check(policy: KexPolicy, upstreams: &[Upstream], out: &mut dyn Write) -> 
             }
             Upstream::Tls {
                 what,
+                hop,
                 host,
                 port,
                 config,
-            } => match handshake(host, *port, config.clone(), Duration::from_secs(10)) {
-                Ok(n) => {
-                    let ok = passes(policy, n);
-                    all_ok &= ok;
-                    writeln!(
-                        out,
-                        "{what}\t{host}:{port}\t{}\t{}\t{}",
-                        n.version.map_or("-".into(), |v| format!("{v:?}")),
-                        n.group.map_or("-".into(), |g| format!("{g:?}")),
-                        if ok { "OK" } else { "FAIL" }
-                    )?;
+            } => {
+                let policy = effective(configured, *hop);
+                match handshake(host, *port, config.clone(), policy, Duration::from_secs(10)) {
+                    Ok(n) => {
+                        let ok = passes(policy, n);
+                        all_ok &= ok;
+                        writeln!(
+                            out,
+                            "{what}\t{host}:{port}\t{}\t{}\t{}",
+                            n.version.map_or("-".into(), |v| format!("{v:?}")),
+                            n.group.map_or("-".into(), |g| format!("{g:?}")),
+                            if ok { "OK" } else { "FAIL" }
+                        )?;
+                    }
+                    Err(e) => {
+                        all_ok = false;
+                        writeln!(out, "{what}\t{host}:{port}\t-\t-\tFAIL\t{e}")?;
+                    }
                 }
-                Err(e) => {
-                    all_ok = false;
-                    writeln!(out, "{what}\t{host}:{port}\t-\t-\tFAIL\t{e}")?;
-                }
-            },
+            }
         }
     }
     Ok(all_ok)
@@ -394,15 +487,52 @@ mod tests {
 
     #[test]
     fn the_setting_parses_and_refuses_unknown_values() {
-        assert_eq!(KexPolicy::parse(None), Ok(KexPolicy::PqOnly));
-        assert_eq!(KexPolicy::parse(Some("")), Ok(KexPolicy::PqOnly));
-        assert_eq!(KexPolicy::parse(Some("pq-only")), Ok(KexPolicy::PqOnly));
-        assert_eq!(KexPolicy::parse(Some("prefer-pq")), Ok(KexPolicy::PreferPq));
+        assert_eq!(KexPolicy::parse(None), Ok(None));
+        assert_eq!(KexPolicy::parse(Some("")), Ok(None));
+        assert_eq!(
+            KexPolicy::parse(Some("pq-only")),
+            Ok(Some(KexPolicy::PqOnly))
+        );
+        assert_eq!(
+            KexPolicy::parse(Some("prefer-pq")),
+            Ok(Some(KexPolicy::PreferPq))
+        );
         for bad in ["PQ-ONLY", "pq_only", "classical", " pq-only", "off"] {
             let e = KexPolicy::parse(Some(bad)).unwrap_err();
-            assert!(e.contains(SETTING), "{e}");
-            assert!(e.contains("pq-only") && e.contains("prefer-pq"), "{e}");
+            assert_eq!(
+                e,
+                format!(
+                    "{SETTING}=\"{bad}\" is not a known value: use pq-only or prefer-pq, or leave it unset"
+                )
+            );
         }
+        // Not quoted when quoting could differ between the builds.
+        for bad in ["pq\"only", "p\\q", "péq", "a\tb", &"x".repeat(65)] {
+            assert_eq!(
+                KexPolicy::parse(Some(bad)).unwrap_err(),
+                format!(
+                    "{SETTING} holds an unknown value: use pq-only or prefer-pq, or leave it unset"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn unset_means_pq_only_between_actp_programs_and_prefer_pq_at_the_edge() {
+        assert_eq!(effective(None, Hop::Actp), KexPolicy::PqOnly);
+        assert_eq!(effective(None, Hop::Edge), KexPolicy::PreferPq);
+        for p in [KexPolicy::PqOnly, KexPolicy::PreferPq] {
+            assert_eq!(effective(Some(p), Hop::Actp), p);
+            assert_eq!(effective(Some(p), Hop::Edge), p);
+        }
+        assert_eq!(
+            summary(None),
+            "ACROPOLIS_TLS_KEX unset: pq-only between ACTP programs, prefer-pq at the edge"
+        );
+        assert_eq!(
+            summary(Some(KexPolicy::PqOnly)),
+            "ACROPOLIS_TLS_KEX=pq-only (every hop)"
+        );
     }
 
     #[test]
@@ -450,13 +580,16 @@ mod tests {
     }
 
     #[test]
-    fn the_default_is_pq_only() {
+    fn the_process_defaults_follow_the_hop() {
         if std::env::var_os(SETTING).is_some() {
             return; // only meaningful without the setting
         }
-        assert_eq!(policy(), Ok(KexPolicy::PqOnly));
-        let groups: Vec<NamedGroup> = provider().kx_groups.iter().map(|g| g.name()).collect();
-        assert_eq!(groups, [NamedGroup::X25519MLKEM768]);
+        assert_eq!(configured(), Ok(None));
+        let groups =
+            |h| -> Vec<NamedGroup> { provider(h).kx_groups.iter().map(|g| g.name()).collect() };
+        assert_eq!(groups(Hop::Actp), [NamedGroup::X25519MLKEM768]);
+        assert_eq!(groups(Hop::Edge).first(), Some(&NamedGroup::X25519MLKEM768));
+        assert!(groups(Hop::Edge).contains(&NamedGroup::X25519));
     }
 
     #[test]
@@ -524,17 +657,19 @@ mod tests {
         let ups = [
             Upstream::PlainHttp {
                 what: "issuer".into(),
+                hop: Hop::Edge,
                 host: "127.0.0.1".into(),
                 port: 8080,
             },
             Upstream::PlainHttp {
                 what: "issuer".into(),
+                hop: Hop::Edge,
                 host: "idp.example.com".into(),
                 port: 80,
             },
         ];
         let mut out = Vec::new();
-        assert!(!check(KexPolicy::PqOnly, &ups, &mut out).unwrap());
+        assert!(!check(Some(KexPolicy::PqOnly), &ups, &mut out).unwrap());
         let out = String::from_utf8(out).unwrap();
         let lines: Vec<&str> = out.lines().collect();
         assert_eq!(lines[1], "issuer\t127.0.0.1:8080\tplain http (no TLS)");
@@ -542,9 +677,12 @@ mod tests {
             lines[2].starts_with("issuer\tidp.example.com:80\tplain http (no TLS)\tFAIL\t"),
             "{out}"
         );
-        let mut out = Vec::new();
-        assert!(check(KexPolicy::PreferPq, &ups, &mut out).unwrap());
-        assert!(String::from_utf8(out).unwrap().contains("\tWARN\t"));
+        // Unset, the issuer is an edge hop: prefer-pq, a warning.
+        for set in [Some(KexPolicy::PreferPq), None] {
+            let mut out = Vec::new();
+            assert!(check(set, &ups, &mut out).unwrap());
+            assert!(String::from_utf8(out).unwrap().contains("\tWARN\t"));
+        }
     }
 
     #[test]

@@ -1486,7 +1486,16 @@ async fn kex_setting_matches_go() {
         assert_eq!(run(Impl::Go, kex).0, Some(0), "Go with {kex:?}");
         assert_eq!(run(Impl::Rust, kex).0, Some(0), "Rust with {kex:?}");
     }
-    for kex in ["bogus", "PQ-ONLY", "classical"] {
+    // The same bytes even where quoting rules differ between Go and Rust.
+    for kex in [
+        "bogus",
+        "PQ-ONLY",
+        "classical",
+        "pq\"only",
+        "p\\q",
+        "péq",
+        "a\tb",
+    ] {
         let (go, rust) = (run(Impl::Go, kex), run(Impl::Rust, kex));
         assert_eq!(go.0, Some(1), "{go:?}");
         assert_eq!(rust, go, "{kex}");
@@ -1516,16 +1525,26 @@ async fn kex_setting_matches_go() {
             String::from_utf8_lossy(&out.stderr).into_owned(),
         )
     };
-    let (go, rust) = (bridge(Impl::Go, None), bridge(Impl::Rust, None));
+    let (go, rust) = (
+        bridge(Impl::Go, Some("pq-only")),
+        bridge(Impl::Rust, Some("pq-only")),
+    );
     assert_eq!(go.0, Some(1), "{go:?}");
     assert_eq!(rust, go);
     assert!(
         go.1.contains("ACROPOLIS_TLS_KEX=pq-only refuses http://agents.example.com"),
         "{go:?}"
     );
-    for which in [Impl::Go, Impl::Rust] {
+    // A direct server URL is an edge hop: unset means prefer-pq, so both
+    // warn and go on.
+    for (which, kex) in [
+        (Impl::Go, None),
+        (Impl::Rust, None),
+        (Impl::Go, Some("prefer-pq")),
+        (Impl::Rust, Some("prefer-pq")),
+    ] {
         // Past the URL check, the empty token stops it.
-        let (code, err) = bridge(which, Some("prefer-pq"));
+        let (code, err) = bridge(which, kex);
         assert_eq!(code, Some(1), "{which:?}: {err}");
         assert!(
             err.contains("warning: http://agents.example.com is plain HTTP"),
@@ -1545,6 +1564,6 @@ async fn kex_setting_matches_go() {
     assert!(out.status.success());
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        "ACROPOLIS_TLS_KEX=pq-only\nno TLS upstreams configured\n"
+        "ACROPOLIS_TLS_KEX unset: pq-only between ACTP programs, prefer-pq at the edge\nno TLS upstreams configured\n"
     );
 }

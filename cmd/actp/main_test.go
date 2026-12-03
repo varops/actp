@@ -97,19 +97,15 @@ func TestRemoteAddListRemove(t *testing.T) {
 	if err := run([]string{"remote", "add", "box", "https://other", "--config", cfgPath}); err == nil {
 		t.Fatal("duplicate accepted")
 	}
-	// Plain HTTP off loopback under the default ACROPOLIS_TLS_KEX=pq-only:
-	// refused, naming the setting; on loopback, taken.
+	// Plain HTTP off loopback while ACROPOLIS_TLS_KEX is unset (prefer-pq
+	// for the Go build's hops): taken, with a warning. Under pq-only it is
+	// refused (the conformance tests run both builds with it set).
 	if _, set := os.LookupEnv("ACROPOLIS_TLS_KEX"); !set {
-		err := run([]string{"remote", "add", "plain", "http://agents.example.com", "--config", cfgPath, "--token-env", "X"})
-		if err == nil || !strings.Contains(err.Error(), "ACROPOLIS_TLS_KEX=pq-only") {
+		if err := run([]string{"remote", "add", "plain", "http://agents.example.com", "--config", cfgPath, "--token-env", "X"}); err != nil {
 			t.Fatalf("plain http remote: %v", err)
 		}
-		if err := run([]string{"remote", "add", "local", "http://127.0.0.1:7860", "--config", cfgPath, "--token-env", "X"}); err != nil {
+		if err := run([]string{"remote", "remove", "plain", "--config", cfgPath}); err != nil {
 			t.Fatal(err)
-		}
-		err = run([]string{"agents", "http://agents.example.com", "--config", cfgPath, "--token-env", "X"})
-		if err == nil || !strings.Contains(err.Error(), "ACROPOLIS_TLS_KEX=pq-only") {
-			t.Fatalf("plain http agents: %v", err)
 		}
 	}
 	if err := run([]string{"remote", "add", "bad", "ftp://x", "--config", cfgPath}); err == nil {

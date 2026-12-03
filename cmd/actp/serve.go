@@ -398,7 +398,12 @@ func runHost(parent context.Context, opts hostOptions) error {
 	if err != nil {
 		return err
 	}
-	h.log.Info("tls.policy", "kex", string(kex), "setting", tlspolicy.Setting)
+	set := "unset"
+	if tlspolicy.IsSet() {
+		set = string(kex)
+	}
+	// Every hop of the Go build is an edge hop (see internal/tlspolicy).
+	h.log.Info("tls.policy", "setting", tlspolicy.Setting, "set", set, "edge", string(kex))
 	if _, err := h.startServer(); err != nil {
 		return err
 	}

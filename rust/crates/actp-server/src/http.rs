@@ -205,7 +205,7 @@ impl Acceptor for TlsAcceptor {
                     .await
                     .map_err(|_| io::Error::other("TLS handshake timed out"))?
                     .inspect_err(|e| {
-                        tracing::debug!(error = %actp_proto::tls::describe(e), "TLS handshake failed")
+                        tracing::debug!(error = %actp_proto::tls::describe(actp_proto::tls::Hop::Edge, e), "TLS handshake failed")
                     })?;
                 Ok(Accepted::direct(s))
             }) as Connecting)
@@ -222,12 +222,14 @@ pub fn tls_config_from_pem(cert: &str, key: &str) -> io::Result<Arc<rustls::Serv
         .collect::<Result<_, _>>()
         .map_err(io::Error::other)?;
     let key = PrivateKeyDer::from_pem_file(key).map_err(io::Error::other)?;
-    let cfg = rustls::ServerConfig::builder_with_provider(actp_proto::tls::provider())
-        .with_safe_default_protocol_versions()
-        .map_err(io::Error::other)?
-        .with_no_client_auth()
-        .with_single_cert(certs, key)
-        .map_err(io::Error::other)?;
+    let cfg = rustls::ServerConfig::builder_with_provider(actp_proto::tls::provider(
+        actp_proto::tls::Hop::Edge,
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(io::Error::other)?
+    .with_no_client_auth()
+    .with_single_cert(certs, key)
+    .map_err(io::Error::other)?;
     Ok(Arc::new(cfg))
 }
 

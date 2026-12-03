@@ -8,7 +8,7 @@ mod common;
 
 use std::sync::Arc;
 
-use actp_proto::tls::{KexPolicy, SETTING, Upstream};
+use actp_proto::tls::{Hop, KexPolicy, SETTING, Upstream};
 use common::*;
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::pem::PemObject;
@@ -91,8 +91,16 @@ async fn handshake(
     port: u16,
     cfg: Arc<rustls::ClientConfig>,
 ) -> Result<actp_proto::tls::Negotiated, String> {
+    // Failures are explained as under pq-only (a hint only ever appears
+    // there).
     tokio::task::spawn_blocking(move || {
-        actp_proto::tls::handshake("127.0.0.1", port, cfg, std::time::Duration::from_secs(5))
+        actp_proto::tls::handshake(
+            "127.0.0.1",
+            port,
+            cfg,
+            KexPolicy::PqOnly,
+            std::time::Duration::from_secs(5),
+        )
     })
     .await
     .unwrap()
@@ -183,7 +191,7 @@ async fn a_pq_only_server_refuses_a_classical_client_and_says_why() {
     );
     assert!(handshake(port, client).await.is_err());
     let e = seen.recv().await.unwrap().unwrap_err();
-    let said = actp_proto::tls::describe(&e);
+    let said = actp_proto::tls::describe(Hop::Actp, &e);
     assert!(
         said.contains("peer offered no post-quantum key exchange"),
         "{said}"
@@ -209,7 +217,7 @@ async fn the_websocket_path_names_the_setting_too() {
     )
     .await
     .unwrap_err();
-    let said = actp_proto::tls::describe(&e);
+    let said = actp_proto::tls::describe(Hop::Actp, &e);
     assert!(said.contains("no post-quantum key exchange"), "{said}");
     assert!(said.contains(SETTING), "{said}");
 }
@@ -225,44 +233,54 @@ async fn the_check_prints_version_group_and_verdict_per_upstream() {
     )
     .await;
     let (classical_port, _) = tls_server(&pki, classical(), &[&rustls::version::TLS13]).await;
-    let upstreams = |policy| {
+    // The relay is an ACTP hop, the issuer an edge hop; each upstream is
+    // reached with the configuration its policy gives it.
+    let upstreams = |set: Option<KexPolicy>| {
+        let eff = |hop| actp_proto::tls::effective(set, hop);
         vec![
             Upstream::Tls {
                 what: "relay".into(),
+                hop: Hop::Actp,
                 host: "127.0.0.1".into(),
                 port: pq_port,
-                config: machine_tls(&pki, policy),
+                config: machine_tls(&pki, eff(Hop::Actp)),
             },
             Upstream::Tls {
                 what: "issuer".into(),
+                hop: Hop::Edge,
                 host: "127.0.0.1".into(),
                 port: classical_port,
-                config: machine_tls(&pki, policy),
+                config: machine_tls(&pki, eff(Hop::Edge)),
             },
             Upstream::PlainHttp {
                 what: "issuer".into(),
+                hop: Hop::Edge,
                 host: "127.0.0.1".into(),
                 port: 8080,
             },
         ]
     };
-    for (policy, all_ok) in [(KexPolicy::PqOnly, false), (KexPolicy::PreferPq, true)] {
-        let ups = upstreams(policy);
+    for (set, all_ok) in [
+        (Some(KexPolicy::PqOnly), false),
+        (Some(KexPolicy::PreferPq), true),
+        (None, true),
+    ] {
+        let ups = upstreams(set);
         let (ok, out) = tokio::task::spawn_blocking(move || {
             let mut out = Vec::new();
-            let ok = actp_proto::tls::check(policy, &ups, &mut out).unwrap();
+            let ok = actp_proto::tls::check(set, &ups, &mut out).unwrap();
             (ok, String::from_utf8(out).unwrap())
         })
         .await
         .unwrap();
         assert_eq!(ok, all_ok, "{out}");
         let lines: Vec<&str> = out.lines().collect();
-        assert_eq!(lines[0], format!("{SETTING}={policy}"));
+        assert_eq!(lines[0], actp_proto::tls::summary(set));
         assert_eq!(
             lines[1],
             format!("relay\t127.0.0.1:{pq_port}\tTLSv1_3\tX25519MLKEM768\tOK")
         );
-        match policy {
+        match actp_proto::tls::effective(set, Hop::Edge) {
             KexPolicy::PqOnly => assert!(
                 lines[2].starts_with(&format!("issuer\t127.0.0.1:{classical_port}\t-\t-\tFAIL\t"))
                     && lines[2].contains(SETTING),
@@ -318,8 +336,14 @@ async fn the_relay_binary_checks_its_issuer_and_refuses_an_unknown_setting() {
         "{stdout}"
     );
 
+    // The issuer may be someone else's (a cloud load balancer): unset,
+    // the relay reaches it under prefer-pq; set to pq-only, it fails.
     let classical_cfg = config(classical_port);
     let out = run(&classical_cfg, None);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}");
+    assert!(stdout.contains("\tX25519\tOK"), "{stdout}");
+    let out = run(&classical_cfg, Some("pq-only"));
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(1), "{stdout}");
     assert!(
@@ -364,7 +388,8 @@ async fn the_machine_checks_its_relay_with_the_config_it_dials_with() {
     ];
     let out = tokio::task::spawn_blocking(move || {
         let mut out = Vec::new();
-        let ok = actp_proto::tls::check(KexPolicy::PqOnly, &ups, &mut out).unwrap();
+        // Unset: the relay is an ACTP hop, pq-only.
+        let ok = actp_proto::tls::check(None, &ups, &mut out).unwrap();
         assert!(!ok);
         String::from_utf8(out).unwrap()
     })
@@ -379,5 +404,61 @@ async fn the_machine_checks_its_relay_with_the_config_it_dials_with() {
     assert!(
         out.contains(&format!("relay\t127.0.0.1:{classical_port}\t-\t-\tFAIL\t")),
         "{out}"
+    );
+}
+
+#[tokio::test]
+async fn the_relay_listener_takes_a_classical_client_unless_set_to_pq_only() {
+    // Admins reach the relay's management API and /relay/v1/stop with
+    // curl, whose TLS library may have no ML-KEM: the relay's listener is
+    // an edge hop, prefer-pq while the setting is unset. Machines and
+    // callers still get X25519MLKEM768 there, because they offer it.
+    let dir = scratch("kex-listener");
+    let pki = Pki::new(&dir);
+    let env = start_relay(&pki, &dir).await;
+    let got = handshake(env.port, machine_tls(&pki, KexPolicy::PreferPq)).await;
+    let mut roots = rustls::RootCertStore::empty();
+    for c in CertificateDer::pem_file_iter(pki.dir.join("relay-ca.pem")).unwrap() {
+        roots.add(c.unwrap()).unwrap();
+    }
+    let curl = Arc::new(
+        rustls::ClientConfig::builder_with_provider(classical())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+    );
+    let classical_got = handshake(env.port, curl).await.unwrap();
+    assert_eq!(classical_got.group, Some(NamedGroup::X25519));
+    assert_eq!(got.unwrap().group, Some(NamedGroup::X25519MLKEM768));
+    let machine = actp_server::relay::client_tls(&actp_server::config::Relay {
+        url: String::new(),
+        cert: pki
+            .dir
+            .join("caller-it-bridge.pem")
+            .to_string_lossy()
+            .into_owned(),
+        key: pki
+            .dir
+            .join("caller-it-bridge.key")
+            .to_string_lossy()
+            .into_owned(),
+        ca: pki.dir.join("relay-ca.pem").to_string_lossy().into_owned(),
+    })
+    .unwrap();
+    let groups: Vec<NamedGroup> = machine
+        .crypto_provider()
+        .kx_groups
+        .iter()
+        .map(|g| g.name())
+        .collect();
+    assert_eq!(
+        groups,
+        [NamedGroup::X25519MLKEM768],
+        "machines stay pq-only"
+    );
+    assert_eq!(
+        handshake(env.port, machine).await.unwrap().group,
+        Some(NamedGroup::X25519MLKEM768)
     );
 }

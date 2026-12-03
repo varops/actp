@@ -136,12 +136,14 @@ pub fn tls_check_target(cfg: &config::Issuer) -> io::Result<actp_proto::tls::Ups
     Ok(match t.tls {
         Some(config) => actp_proto::tls::Upstream::Tls {
             what: "issuer".into(),
+            hop: actp_proto::tls::Hop::Edge,
             host: t.connect_host,
             port: t.port,
             config,
         },
         None => actp_proto::tls::Upstream::PlainHttp {
             what: "issuer".into(),
+            hop: actp_proto::tls::Hop::Edge,
             host: t.connect_host,
             port: t.port,
         },
@@ -205,11 +207,13 @@ impl Target {
             if roots.is_empty() {
                 return Err(bad("ca: no certificate in the file"));
             }
-            let mut tls = rustls::ClientConfig::builder_with_provider(actp_proto::tls::provider())
-                .with_safe_default_protocol_versions()
-                .map_err(io::Error::other)?
-                .with_root_certificates(roots)
-                .with_no_client_auth();
+            let mut tls = rustls::ClientConfig::builder_with_provider(actp_proto::tls::provider(
+                actp_proto::tls::Hop::Edge,
+            ))
+            .with_safe_default_protocol_versions()
+            .map_err(io::Error::other)?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
             tls.alpn_protocols = vec![b"http/1.1".to_vec()];
             Some(Arc::new(tls))
         } else {
@@ -350,7 +354,9 @@ impl Issuer {
                 let stream = tokio_rustls::TlsConnector::from(tls.clone())
                     .connect(name, tcp)
                     .await
-                    .map_err(|e| io::Error::other(actp_proto::tls::describe(&e)))?;
+                    .map_err(|e| {
+                        io::Error::other(actp_proto::tls::describe(actp_proto::tls::Hop::Edge, &e))
+                    })?;
                 send_on(TokioIo::new(stream), req).await?
             }
             None => send_on(TokioIo::new(tcp), req).await?,

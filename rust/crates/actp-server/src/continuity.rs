@@ -386,7 +386,7 @@ async fn post(
         let stream = tokio_rustls::TlsConnector::from(tls)
             .connect(name, tcp)
             .await
-            .map_err(|e| actp_proto::tls::describe(&e))?;
+            .map_err(|e| actp_proto::tls::describe(actp_proto::tls::Hop::Actp, &e))?;
         let (mut sender, conn) =
             hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
                 .await

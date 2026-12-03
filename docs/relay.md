@@ -402,30 +402,43 @@ What a caller asked of a machine (which agent, which link) is inside the encrypt
 
 ## Key exchange
 
-Every TLS hop in relay mode is ACTP's own: the machine's and the caller's WSS to the relay, the caller's TLS to the machine inside the tunnel, and the relay's HTTPS to the issuer. All of them use the key exchange `ACROPOLIS_TLS_KEX` picks, read once when a program starts (`actp`, `actp-relay`, or a program embedding the libraries through `actp_proto::tls::provider()`):
+`ACROPOLIS_TLS_KEX` picks the key exchange, read once when a program starts (`actp`, `actp-relay`, or a program embedding the libraries through `actp_proto::tls::provider`):
 
 | Value | Key exchange | TLS versions |
 | --- | --- | --- |
-| `pq-only` (default) | X25519MLKEM768 only | 1.3 only |
-| `prefer-pq` | X25519MLKEM768 first, then X25519, P-256, P-384 | 1.3, and 1.2 where the hop allows it (the issuer; the relay and end-to-end TLS are 1.3 only anyway) |
+| `pq-only` | X25519MLKEM768 only | 1.3 only |
+| `prefer-pq` | X25519MLKEM768 first, then X25519, P-256, P-384 | 1.3, and 1.2 where the hop allows it (the issuer, a server's own HTTPS; the relay and end-to-end TLS are 1.3 only anyway) |
 
-Anything else refuses to start, naming the setting and the two values. Each program logs the policy once at start (`tls.policy`, with `kex`).
+Set, the value applies to every hop. Unset (or empty), each hop gets the default that fits who may be at the other end:
 
-Under `pq-only`, a peer without X25519MLKEM768 fails the handshake, and the error says so and names the setting, for example `received fatal alert: HandshakeFailure: the peer refused the handshake, most likely because it has no post-quantum key exchange (ACROPOLIS_TLS_KEX=pq-only accepts only X25519MLKEM768 over TLS 1.3; …set ACROPOLIS_TLS_KEX=prefer-pq)`. The usual cause is TLS inspection on a corporate network: the inspecting proxy answers the handshake itself and may have no ML-KEM. Relay mode cannot work through inspection in any case (the proxy cannot present the device or caller certificate), so exempt the relay's host from inspection. For a bridge reaching a server over HTTPS through such a proxy, set `ACROPOLIS_TLS_KEX=prefer-pq` on the bridge's side.
+| Hop | Unset | Why |
+| --- | --- | --- |
+| A machine's or caller's WSS to the relay (sessions, the management API, key continuity) | `pq-only` | ACTP at both ends: the relay terminates TLS itself, so nobody else's proxy can sit in between |
+| The end-to-end TLS between a caller and a machine | `pq-only` | ACTP at both ends |
+| The relay's own listener | `prefer-pq` | admins reach it with curl (`/relay/v1/machines`, the audit, `/relay/v1/stop`), and a distribution's curl may have no ML-KEM; machines and callers still get X25519MLKEM768, because they offer it |
+| A server's own HTTPS (`tls_cert`) | `prefer-pq` | health checks, curl, a customer's TLS proxy in front of it |
+| A bridge's direct server URL, `actp agents`, the dashboard's remotes (Go and Rust) | `prefer-pq` | the server may sit behind someone else's proxy or load balancer |
+| The relay's issuer | `prefer-pq` | the org's identity service, often behind a cloud load balancer |
+
+Not every hop in relay mode is ACTP at both ends: the issuer is the org's own service. Anything else refuses to start, naming the setting and the two values. Each program logs the policy once at start (`tls.policy`: `set`, and the policy of ACTP hops and edge hops). The Go build has only edge hops, so unset it uses `prefer-pq`; there, `pq-only` with `GODEBUG=tlsmlkem=0` (which removes X25519MLKEM768 from Go) refuses to start too.
+
+Under `pq-only`, a peer without X25519MLKEM768 fails the handshake, and the error says so and names the setting, for example `received fatal alert: HandshakeFailure: the peer refused the handshake, most likely because it has no post-quantum key exchange (ACROPOLIS_TLS_KEX=pq-only accepts only X25519MLKEM768 over TLS 1.3; …set ACROPOLIS_TLS_KEX=prefer-pq)`. The usual cause is TLS inspection on a corporate network: the inspecting proxy answers the handshake itself and may have no ML-KEM. Relay mode cannot work through inspection in any case (the proxy cannot present the device or caller certificate), so exempt the relay's host from inspection. For a bridge reaching a server over HTTPS through such a proxy, leave the setting unset or set `prefer-pq` on the bridge's side.
+
+Plain HTTP has no key exchange at all. Under `pq-only` an `http://` or `ws://` server URL to a host that is not loopback (`localhost`, 127.0.0.0/8, `::1`; not `::ffff:127.0.0.1`) is refused at start, naming the setting and the URL; under `prefer-pq` (and so, unset, for direct server URLs) it is taken with a warning. The Go clients also refuse any redirect from `https://` to `http://`, whatever the setting, since the request carries the token.
 
 To see what a hop negotiates, run one handshake with the configuration the program ships, and nothing else (no request is sent):
 
 ```
 $ actp tls-check --config ~/.actp/config.yaml        # a machine: its relay
-ACROPOLIS_TLS_KEX=pq-only
+ACROPOLIS_TLS_KEX unset: pq-only between ACTP programs, prefer-pq at the edge
 relay	relay.example.com:443	TLSv1_3	X25519MLKEM768	OK
 
-$ actp-relay tls-check --config /etc/actp-relay/actp-relay.yaml   # the relay: its issuer
-ACROPOLIS_TLS_KEX=pq-only
+$ ACROPOLIS_TLS_KEX=pq-only actp-relay tls-check --config /etc/actp-relay/actp-relay.yaml   # the relay: its issuer
+ACROPOLIS_TLS_KEX=pq-only (every hop)
 issuer	idp.example.com:443	-	-	FAIL	received fatal alert: HandshakeFailure: the peer refused the handshake, most likely because it has no post-quantum key exchange (…)
 ```
 
-Each line is the upstream, the TLS version, the key exchange group, and OK or FAIL under the current setting; a plain `http://` issuer prints `plain http (no TLS)` (the relay takes one only on loopback; off loopback the check would mark it FAIL under `pq-only` and WARN under `prefer-pq`, the rule the bridges apply to server URLs). The command exits 1 if any upstream fails. Each handshake has 10 seconds to connect and 10 for each read and write; looking up the name is not covered and takes as long as the system resolver does. A machine's check presents its device certificate if the relay asks, as the machine does; nothing follows the handshake (no WebSocket, no request).
+Each line is the upstream, the TLS version, the key exchange group, and OK or FAIL under its hop's policy; a plain `http://` issuer prints `plain http (no TLS)` (the relay takes one only on loopback; off loopback the check would mark it FAIL under `pq-only` and WARN under `prefer-pq`, the rule the bridges apply to server URLs). The command exits 1 if any upstream fails. Each handshake has 10 seconds to connect and 10 for each read and write; looking up the name is not covered and takes as long as the system resolver does. A machine's check presents its device certificate if the relay asks, as the machine does; nothing follows the handshake (no WebSocket, no request).
 
 ## Org mode
 

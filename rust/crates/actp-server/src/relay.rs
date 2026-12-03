@@ -164,12 +164,14 @@ pub(crate) fn client_tls_with(
     }
     // TLS 1.3 only, as at the relay: the device certificate is not sent in
     // the clear.
-    let cfg = rustls::ClientConfig::builder_with_provider(actp_proto::tls::provider())
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(io::Error::other)?
-        .with_root_certificates(roots)
-        .with_client_auth_cert(certs, key)
-        .map_err(io::Error::other)?;
+    let cfg = rustls::ClientConfig::builder_with_provider(actp_proto::tls::provider(
+        actp_proto::tls::Hop::Actp,
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .map_err(io::Error::other)?
+    .with_root_certificates(roots)
+    .with_client_auth_cert(certs, key)
+    .map_err(io::Error::other)?;
     Ok(Arc::new(cfg))
 }
 
@@ -191,6 +193,7 @@ pub fn tls_check_target(relay: &config::Relay) -> io::Result<actp_proto::tls::Up
         .to_string();
     Ok(actp_proto::tls::Upstream::Tls {
         what: "relay".into(),
+        hop: actp_proto::tls::Hop::Actp,
         port: uri.port_u16().unwrap_or(443),
         host,
         config: client_tls(relay)?,
@@ -276,7 +279,7 @@ async fn dial(
                 None => format!("HTTP {}", resp.status()),
             })
         }
-        Ok(Err(e)) => Err(actp_proto::tls::describe(&e)),
+        Ok(Err(e)) => Err(actp_proto::tls::describe(actp_proto::tls::Hop::Actp, &e)),
         Ok(Ok((ws, resp))) => {
             let chosen = resp
                 .headers()
@@ -555,7 +558,7 @@ async fn run_control(
                             ));
                         }
                         Ok(Err(e)) => {
-                            tracing::warn!(error = %actp_proto::tls::describe(&e), "a relayed caller's TLS failed");
+                            tracing::warn!(error = %actp_proto::tls::describe(actp_proto::tls::Hop::Actp, &e), "a relayed caller's TLS failed");
                             return Err(e);
                         }
                         Err(_) => {

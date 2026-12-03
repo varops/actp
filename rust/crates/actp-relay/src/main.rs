@@ -21,8 +21,9 @@ Usage:
   actp-relay version
 
 Environment:
-  ACROPOLIS_TLS_KEX  pq-only (default): post-quantum key exchange only, TLS 1.3 only
-                     prefer-pq: post-quantum first, classical fallback
+  ACROPOLIS_TLS_KEX  pq-only: post-quantum key exchange only, TLS 1.3 only, on every hop
+                     prefer-pq: post-quantum first, classical fallback, on every hop
+                     unset: pq-only between ACTP programs, prefer-pq at the edge
 ";
 
 fn main() {
@@ -48,7 +49,7 @@ async fn run(args: Vec<String>) -> Result<(), (i32, String)> {
     let strs: Vec<&str> = args.iter().map(String::as_str).collect();
     if let ["serve" | "tls-check", ..] = strs.as_slice() {
         // An unknown key exchange setting refuses to start, never a default.
-        actp_proto::tls::policy().map_err(|e| (1, e))?;
+        actp_proto::tls::configured().map_err(|e| (1, e))?;
     }
     match strs.as_slice() {
         ["serve", "--config", path] => serve(PathBuf::from(path)).await,
@@ -134,13 +135,13 @@ async fn serve(path: PathBuf) -> Result<(), (i32, String)> {
 /// 1 when one fails under the key exchange policy.
 async fn tls_check(path: PathBuf) -> Result<(), (i32, String)> {
     let cfg = Config::load(&path).map_err(|e| (1, e))?;
-    let policy = actp_proto::tls::policy().map_err(|e| (1, e))?;
+    let configured = actp_proto::tls::configured().map_err(|e| (1, e))?;
     let mut upstreams = Vec::new();
     if let Some(i) = &cfg.issuer {
         upstreams.push(actp_relay::issuer::tls_check_target(i).map_err(|e| (1, e.to_string()))?);
     }
     let ok = tokio::task::spawn_blocking(move || {
-        actp_proto::tls::check(policy, &upstreams, &mut std::io::stdout().lock())
+        actp_proto::tls::check(configured, &upstreams, &mut std::io::stdout().lock())
     })
     .await
     .map_err(|e| (1, e.to_string()))?

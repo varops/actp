@@ -27,8 +27,9 @@ Usage:
   actp version
 
 Environment:
-  ACROPOLIS_TLS_KEX    pq-only (default): post-quantum key exchange only, TLS 1.3 only
-                       prefer-pq: post-quantum first, classical fallback
+  ACROPOLIS_TLS_KEX    pq-only: post-quantum key exchange only, TLS 1.3 only, on every hop
+                       prefer-pq: post-quantum first, classical fallback, on every hop
+                       unset: pq-only between ACTP programs, prefer-pq at the edge
 
 Bridge options:
   --token-env NAME     read the token from this environment variable
@@ -82,7 +83,7 @@ async fn run(args: Vec<String>) -> Result<(), Exit> {
         "version" | "--version" | "-v" | "help" | "-h" | "--help"
     ) {
         // An unknown key exchange setting refuses to start, never a default.
-        actp_proto::tls::policy().map_err(fail)?;
+        actp_proto::tls::configured().map_err(fail)?;
     }
     match cmd.as_str() {
         "serve" | "server" => cmd_serve(rest).await,
@@ -238,7 +239,7 @@ async fn cmd_bridge(args: &[String]) -> Result<(), Exit> {
     let cfg = Config::load(f.get("config").map(PathBuf::from).as_deref())?;
     let (base_url, remote) = resolve_server(&cfg, server);
     // Plain HTTP off loopback: refused under pq-only, warned about otherwise.
-    let policy = actp_proto::tls::policy().map_err(fail)?;
+    let policy = actp_proto::tls::policy(actp_proto::tls::Hop::Edge).map_err(fail)?;
     if let Some(warning) = actp_proto::tls::plain_url(policy, &base_url).map_err(fail)? {
         eprintln!("actp: warning: {warning}");
     }
@@ -625,13 +626,13 @@ async fn cmd_serve(args: &[String]) -> Result<(), Exit> {
 async fn cmd_tls_check(args: &[String]) -> Result<(), Exit> {
     let f = Flags::parse(args, &["config"], &[])?;
     let cfg = Config::load(f.get("config").map(PathBuf::from).as_deref())?;
-    let policy = actp_proto::tls::policy().map_err(fail)?;
+    let configured = actp_proto::tls::configured().map_err(fail)?;
     let mut upstreams = Vec::new();
     if let Some(r) = cfg.server.as_ref().and_then(|s| s.relay.as_ref()) {
         upstreams.push(actp_server::relay::tls_check_target(r)?);
     }
     let ok = tokio::task::spawn_blocking(move || {
-        actp_proto::tls::check(policy, &upstreams, &mut std::io::stdout().lock())
+        actp_proto::tls::check(configured, &upstreams, &mut std::io::stdout().lock())
     })
     .await??;
     if ok { Ok(()) } else { Err(Exit(1, None)) }
