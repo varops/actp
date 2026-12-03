@@ -494,16 +494,36 @@ impl Relay {
             .map_or(tls::Kind::Invalid, |t| t.kind(chain))
     }
 
-    /// Why `chain` is refused under `require_ml_dsa`, naming the setting,
-    /// when it is (by the TLS setup in force).
+    /// Why `chain` is refused for its algorithms (not ML-DSA throughout, or
+    /// below the classical floor), naming the setting, when it is (by the
+    /// TLS setup in force).
     pub(crate) fn not_ml_dsa(&self, chain: &[CertificateDer<'static>]) -> Option<String> {
         self.inner
             .tls
             .read()
             .unwrap_or_else(|p| p.into_inner())
             .as_ref()
-            .and_then(|t| t.not_ml_dsa(chain))
-            .map(|why| tls::classical_refusal(&why))
+            .and_then(|t| {
+                t.not_ml_dsa(chain)
+                    .map(|why| tls::classical_refusal(t.require_ml_dsa, &why))
+            })
+    }
+
+    /// Whether ML-DSA is required by the TLS setup in force (else only the
+    /// classical floor applies).
+    pub(crate) fn require_ml_dsa(&self) -> bool {
+        self.inner
+            .tls
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .is_none_or(|t| t.require_ml_dsa)
+    }
+
+    /// `ml_dsa` while ML-DSA is required, `floor` otherwise: the reason a
+    /// [`tls::Kind::Classical`] chain is refused with.
+    pub(crate) fn weak_reason(&self, ml_dsa: &'static str, floor: &'static str) -> &'static str {
+        if self.require_ml_dsa() { ml_dsa } else { floor }
     }
 
     /// Whether `caller` is blocked in the configuration in force.
@@ -526,7 +546,7 @@ impl Relay {
             if self.caller_blocked(&caller) {
                 cut.cut("caller_blocked");
             } else if self.kind(&chain) == tls::Kind::Classical {
-                cut.cut("caller_not_ml_dsa");
+                cut.cut(self.weak_reason("caller_not_ml_dsa", "caller_below_floor"));
             } else if !self.caller_chain_valid(&chain) {
                 cut.cut("caller_certificate_invalid");
             }
@@ -547,7 +567,7 @@ impl Relay {
                 if cfg.blocked_machines.contains(&name) {
                     Some((name, id, "blocked"))
                 } else if self.kind(&chain) == tls::Kind::Classical {
-                    Some((name, id, "not_ml_dsa"))
+                    Some((name, id, self.weak_reason("not_ml_dsa", "below_floor")))
                 } else if !self.chain_valid(&chain) {
                     Some((name, id, "certificate_invalid"))
                 } else if !chain.first().is_some_and(|l| self.key_matches(&name, l)) {
@@ -710,7 +730,7 @@ impl Relay {
                     ),
                     (tls::Kind::Classical, _) => {
                         let why = relay.not_ml_dsa(&chain).unwrap_or_else(|| {
-                            tls::classical_refusal("the certificate is not ML-DSA")
+                            "the certificate's algorithms are refused at the relay".to_string()
                         });
                         (refused(&why), refused(&why))
                     }
@@ -1365,7 +1385,12 @@ impl Relay {
         }
         match self.kind(&chain) {
             tls::Kind::Device => {}
-            tls::Kind::Classical => return Err("rekey_certificate_not_ml_dsa"),
+            tls::Kind::Classical => {
+                return Err(self.weak_reason(
+                    "rekey_certificate_not_ml_dsa",
+                    "rekey_certificate_below_floor",
+                ));
+            }
             _ => return Err("rekey_certificate_invalid"),
         }
         let cfg = self.config();
@@ -1790,8 +1815,8 @@ impl Drop for MachineSlot {
     }
 }
 
-/// Says so when a new key may take a pinned name on time alone, and when
-/// only ML-DSA certificates are taken.
+/// Says so when a new key may take a pinned name on time alone, and which
+/// certificates are taken.
 fn warn_renewal_window(cfg: &Config) {
     if cfg.machine_key_renewal_days > 0 {
         tracing::warn!(
@@ -1803,18 +1828,11 @@ fn warn_renewal_window(cfg: &Config) {
         tracing::info!(
             "require_ml_dsa is on: only device and caller certificates that are ML-DSA throughout are taken"
         );
-        // The relay's own certificate: machines and callers that require
-        // ML-DSA refuse a classical one.
-        use rustls_pki_types::pem::PemObject;
-        let own: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(&cfg.tls_cert)
-            .map(|i| i.filter_map(Result::ok).collect())
-            .unwrap_or_default();
-        if let Some(why) = actp_proto::pki::not_ml_dsa(&own) {
-            tracing::warn!(
-                why,
-                "the relay's own certificate (tls_cert) is not ML-DSA: machines and callers with require_ml_dsa on will refuse it"
-            );
-        }
+    } else {
+        tracing::warn!(
+            floor = actp_proto::pki::FLOOR,
+            "require_ml_dsa is off: classical device and caller certificates above the floor are taken; turn it back on once the migration is done"
+        );
     }
 }
 

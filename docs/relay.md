@@ -55,15 +55,15 @@ server:
     url: wss://relay.example.com          # the relay: wss://host[:port], no path
     cert: /etc/actp/device.pem            # the device certificate, leaf first, then intermediates
     key: /etc/actp/device.key
-    ca: /etc/actp/relay-ca.pem            # roots for the relay's certificate (default: the OS store)
-    require_ml_dsa: false                 # on: refuse a relay certificate that is not ML-DSA throughout (see Certificates and ML-DSA)
+    ca: /etc/actp/relay-ca.pem            # roots for the relay's certificate: a private ML-DSA CA
+    require_ml_dsa: true                  # the default: refuse a relay certificate that is not ML-DSA throughout (see Certificates and ML-DSA)
   agents: …
   tokens: …
 ```
 
 `actp serve` then connects to the relay and keeps the connection up. Every caller the relay sends opens TLS 1.3 on its stream, and the machine answers with the same device certificate (`cert`, `key`), so callers know they reached this machine. Nothing but a caller that completes that handshake reaches the server. After a drop it reconnects, waiting 1 s, then 2 s, and so on up to 30 s, with some jitter so a fleet does not reconnect in step. Sessions survive a drop as usual: the bridge reconnects through the relay and catches up.
 
-Set `ca` to the private CA that signs the relay's certificate. With the OS store, any publicly trusted certificate for the relay's hostname would be accepted as the relay.
+Set `ca` to the private CA that signs the relay's certificate. It is required while `require_ml_dsa` is on (the default): the OS trust store holds no ML-DSA roots, so `actp serve` refuses to start without `ca` and says so. Only with `require_ml_dsa: false` may `ca` be empty, and then the OS store is used: any publicly trusted certificate for the relay's hostname would be accepted as the relay.
 
 The machine checks what the relay tells it: the first message must be the hello, with a well-formed machine address, and the machine dials nothing but the configured relay URL. It opens at most 64 relayed connections at once.
 
@@ -93,7 +93,7 @@ max_connections: 20000                    # connections held at once by anyone b
 max_connections_per_ip: 1000              # the same per IP address (IPv6: per /64)
 max_connections_per_machine: 64           # connections one machine may hold before they become its control connection or streams
 machine_key_renewal_days: 0               # off: a new key needs the old key's proof (key continuity) or an admin; set, see Key pinning
-require_ml_dsa: false                     # off: device and caller certificates of any key type; on, ML-DSA only (see Certificates and ML-DSA)
+require_ml_dsa: true                      # the default: ML-DSA only, tls_cert included; off, for a migration: the classical floor (see Certificates and ML-DSA)
 tunnel_idle_seconds: 600                  # a tunnel that carries nothing either way for this long is cut (at least 60)
 audit_max_mb: 100                         # audit.jsonl is rotated at this size; ten old files are kept
 admin_tokens:
@@ -134,7 +134,7 @@ The first device certificate the relay sees for a machine name pins the name to 
 A machine moves its name to a new key by **key continuity**, with the old key's proof. The MDM puts the renewed certificate and its key next to the current ones, as `<cert>.next` and `<key>.next` (the paths in the machine's `relay:` section, plus `.next`). The machine checks for them every minute while connected. When it finds them, it reads the pair once and checks that the key is the certificate's. It then writes the pair's exact bytes beside the current files as `.staged`, both synced, the key readable by its owner only on Unix (on Windows the folder's access list applies, so keep the folder private). If that cannot be done (a folder it may not write, a full disk), it asks nothing. Then:
 
 1. It asks the relay for a nonce: `POST /relay/v1/rekey/challenge`, on its current, pinned certificate. The answer is `{"nonce": "<64 hex>"}`. A nonce is good once, for this machine, for 60 seconds. At most four are open per machine (`429 too_many_challenges`), and 10 000 in all.
-2. It signs, with the current key, `actp-relay-rekey-v1\n<address>\n<nonce>\n` followed by the new leaf certificate's DER. It posts `{"certificates": [<base64 DER>, …], "nonce", "scheme", "signature"}` to `POST /relay/v1/rekey`. `scheme` is the TLS signature scheme number, by the current key's type: ML-DSA-65 (`0x0905`), ML-DSA-87 or ML-DSA-44 (pure ML-DSA over the message, empty context), Ed25519, ECDSA P-256 or P-384, or RSA-PSS SHA-256. The old key's type need not match the new one's: an ECDSA key vouches for an ML-DSA-65 certificate the same way (see Certificates and ML-DSA).
+2. It signs, with the current key, `actp-relay-rekey-v1\n<address>\n<nonce>\n` followed by the new leaf certificate's DER. It posts `{"certificates": [<base64 DER>, …], "nonce", "scheme", "signature"}` to `POST /relay/v1/rekey`. `scheme` is the TLS signature scheme number, by the current key's type: ML-DSA-65 (`0x0905`), ML-DSA-87 (`0x0906`) or ML-DSA-44 (`0x0904`), all pure ML-DSA over the message with an empty context, or ECDSA P-384 with SHA-384 (`0x0503`), for hardware keys that cannot be ML-DSA. No other scheme is taken: an Ed25519, ECDSA P-256 or RSA key cannot sign a proof, and such a machine is re-pinned by an admin. The old key's type need not match the new one's: an ECDSA P-384 key vouches for an ML-DSA-65 certificate the same way (see Certificates and ML-DSA).
 3. The relay moves the pin only when every check holds:
    - the nonce is fresh, and was given to this machine;
    - the new certificate is a valid device certificate now, for the same address, with another key;
@@ -147,7 +147,7 @@ A machine moves its name to a new key by **key continuity**, with the old key's 
 If something goes wrong after the relay moved the pin (its answer was lost, the files could not be put in place, the machine restarted), the relay refuses the old key at the next connection with `403 machine_key_changed`. On that answer, and at most once every ten minutes, the machine tries its `.next` pair, and keeps it, putting it in place, if the relay takes it. The same path takes up a key an admin re-pinned the machine to, as long as the `.next` pair is there. While the pin is still on the old key (the old certificate expired, say), each such try is refused and recorded as `machine_key_refused` with the machine's own `.next` key. At start, the machine repairs the one state a swap cut short leaves: the `.next` key already in place and the old certificate not yet replaced; it puts the `.next` certificate in place too. Any other unusable pair is left as it is, so the old key, the only one that can prove a move, is never lost.
 
 The answers:
-- `403` with `rekey_nonce_unknown`, `rekey_certificate_invalid`, `rekey_other_machine`, `rekey_same_key`, `rekey_signature_invalid` or `rekey_not_pinned`, recorded as `machine_refused` with that reason;
+- `403` with `rekey_nonce_unknown`, `rekey_certificate_invalid`, `rekey_certificate_not_ml_dsa` (the next certificate is not ML-DSA throughout, under `require_ml_dsa`), `rekey_certificate_below_floor` (it is below the classical floor, with `require_ml_dsa` off), `rekey_other_machine`, `rekey_same_key`, `rekey_signature_invalid` or `rekey_not_pinned`, recorded as `machine_refused` with that reason;
 - `400` for a malformed request, `405` for anything but `POST`, `429 too_many_challenges`, `503 rekey_not_saved`, not recorded;
 - the routes' own `403 machine_key_changed`, `machine_blocked` or `bad_device_certificate` when the connection's certificate is not the machine's pinned one, recorded as for any route.
 
@@ -169,9 +169,13 @@ A machine address has 1 to 253 characters: letters, digits and `.`, `-`, `_`, `@
 
 ### Certificates and ML-DSA
 
-Device, caller and CA certificates may be ML-DSA (FIPS 204: ML-DSA-44, -65 or -87), Ed25519, ECDSA P-256 or P-384, or RSA. Every hop that checks or presents them takes all of these side by side: the relay checking machines and callers (TLS 1.3 client certificates), the caller checking the machine end to end, the machine answering with its device certificate, revocation lists signed by any of them, and continuity proofs. In TLS 1.3 an ML-DSA-65 key signs with signature scheme `0x0905`.
+Device, caller, CA and relay certificates must be ML-DSA (FIPS 204: ML-DSA-44, -65 or -87) by default. This is `require_ml_dsa: true` at the relay and in a machine's `relay` section, and a caller without `--allow-classical`. A certificate is taken only if it is ML-DSA throughout: its own key, and every signature on its chain, up to the root's. In TLS 1.3 an ML-DSA-65 key signs with signature scheme `0x0905`.
 
-**New certificates: ML-DSA-65**, under an ML-DSA-65 root. A signature made today with ML-DSA cannot be forged later with a quantum computer; one made with ECDSA, Ed25519 or RSA can, and a forged device certificate is a machine. ACTP does not issue certificates: the org's CA and MDM do, so this is the key type to set there. Use ECDSA P-384 only where ML-DSA is not possible: a device key held in hardware that cannot make ML-DSA keys (the Secure Enclave, a TPM 2.0, a smart card), or an MDM that cannot issue them yet. The Go `actp` takes no part in any of this: it has no relay mode, and its HTTPS (`tls_cert`) is a server certificate checked by bridges, not the org's PKI.
+**The classical floor.** Turning ML-DSA off (`require_ml_dsa: false`, or `--allow-classical` for a caller) is for a migration only. Even then, a chain must clear the classical floor: every key in it is ML-DSA, ECDSA P-384 or P-521, or RSA of at least 3072 bits. Ed25519, Ed448, ECDSA P-256 and RSA below 3072 bits are refused. The root's key is not in the chain, so the relay judges it by the signature it made on the top certificate: ECDSA must use SHA-384 or SHA-512 and must not come from a P-256 key, RSA must come from a key of at least 3072 bits (the signature's length gives it), and Ed25519 and SHA-1 signatures are refused. A refusal under the floor says `require_ml_dsa is off at the relay, but …` (or names `--allow-classical`) and what fell short, for example `the certificate's key is ECDSA P-256, below the classical floor`.
+
+The floor applies wherever ML-DSA does when it is on: the relay checking machines and callers (TLS 1.3 client certificates), the caller checking the machine end to end, machines and callers checking the relay's certificate, the relay's own certificate at start, and continuity. Continuity proofs themselves take only ML-DSA and ECDSA P-384 signatures (Key pinning).
+
+**New certificates: ML-DSA-65**, under an ML-DSA-65 root. A signature made today with ML-DSA cannot be forged later with a quantum computer; one made with ECDSA, Ed25519 or RSA can, and a forged device certificate is a machine. ACTP does not issue certificates: the org's CA and MDM do, so this is the key type to set there. Use ECDSA P-384 only where ML-DSA is not possible: a device key held in hardware that cannot make ML-DSA keys (the Secure Enclave, a TPM 2.0, a smart card), or an MDM that cannot issue them yet. Such a fleet needs `require_ml_dsa: false` until it can move. The Go `actp` takes no part in any of this: it has no relay mode, and its HTTPS (`tls_cert`) is a server certificate checked by bridges, not the org's PKI.
 
 With OpenSSL 3.5 or later:
 
@@ -187,26 +191,26 @@ openssl req -new -newkey ML-DSA-65 -nodes -keyout laptop.key -out laptop.csr -su
 openssl x509 -req -in laptop.csr -CA device-ca.pem -CAkey device-ca.key -days 365 -out laptop.pem -extfile leaf.ext
 ```
 
-The relay's tests make certificates exactly this way and run them end to end, with `require_ml_dsa` on (`ml_dsa_certificates_made_with_openssl_work_end_to_end`, run when an OpenSSL with ML-DSA is found or named in `ACTP_TEST_OPENSSL`).
+The relay's tests make certificates exactly this way and run them end to end, with `require_ml_dsa` on, the default (`ml_dsa_certificates_made_with_openssl_work_end_to_end`, run when an OpenSSL with ML-DSA is found or named in `ACTP_TEST_OPENSSL`).
 
-**Rotating a fleet.** Old certificates keep working until each machine rotates; nothing has to happen at once.
+**Rotating a fleet.** A fleet still on classical certificates starts with `require_ml_dsa: false` at the relay, on every machine, and `--allow-classical` on callers. Certificates above the floor then keep working until each machine rotates; nothing has to happen at once. Certificates below the floor (Ed25519, ECDSA P-256, RSA below 3072 bits) are refused even then: replace them first, or re-pin those machines with an admin once they have new certificates.
 
 1. Add the ML-DSA-65 device root to `device_ca` beside the current one, and the ML-DSA-65 caller root to `caller_ca` beside its current one; reload the relay (`SIGHUP`). Give callers the new device root too (`--device-ca`). Nothing else changes: every current certificate still works.
-2. Issue each machine an ML-DSA-65 certificate under the new root, for the same address, and deliver it as the `.next` pair (Key pinning). The machine proves it with its current key, whatever its type, and the relay moves the pin (`machine_key_continued`). Machines that cannot do continuity are re-pinned by an admin, as for any new key.
+2. Issue each machine an ML-DSA-65 certificate under the new root, for the same address, and deliver it as the `.next` pair (Key pinning). The machine proves it with its current key if that key is ML-DSA or ECDSA P-384, and the relay moves the pin (`machine_key_continued`). Machines that cannot do continuity are re-pinned by an admin, as for any new key.
 3. Issue callers ML-DSA-65 caller certificates under the new caller root, and replace their files.
 4. Check that nothing classical is left. `GET /relay/v1/machines` gives each machine's `key_algorithm` and `ml_dsa`, and a count: wait for `"certificates": {"classical": 0, "unknown": 0}` (`?online=false` lists the machines not connected now; an `unknown` one has not come online since its pin moved). Callers are not listed anywhere: query the audit for `session_open` events with `caller_ml_dsa: false` (`GET /relay/v1/audit?kind=sessions`) and replace those callers' certificates. A machine refused by `require_ml_dsa` can no longer rotate by continuity (it cannot reach the relay), so do not skip this step: one turned on too early is fixed by turning it off again, or by an admin re-pin once the machine has its ML-DSA certificate in place.
-5. Turn on `require_ml_dsa: true` and reload. A device or caller certificate is then taken only if it is ML-DSA throughout: its own key, and every signature on its chain, up to the root's. Machines still on another key are cut off at once (`machine_offline`, reason `not_ml_dsa`) and refused (`403 bad_device_certificate`, the message naming `require_ml_dsa` and what is not ML-DSA); callers likewise (`403 bad_caller_certificate`, sessions cut with `caller_not_ml_dsa`); continuity to a classical certificate is refused (`403 rekey_certificate_not_ml_dsa`). Callers add `--require-ml-dsa`. Turning it off again (and reloading) takes classical certificates back.
+5. Remove `require_ml_dsa: false` (or set it to `true`) and reload. A device or caller certificate is then taken only if it is ML-DSA throughout. Machines still on another key are cut off at once (`machine_offline`, reason `not_ml_dsa`) and refused (`403 bad_device_certificate`, the message naming `require_ml_dsa` and what is not ML-DSA); callers likewise (`403 bad_caller_certificate`, sessions cut with `caller_not_ml_dsa`); continuity to a classical certificate is refused (`403 rekey_certificate_not_ml_dsa`). Remove `require_ml_dsa: false` from the machines and `--allow-classical` from the callers. Turning it off again (and reloading) takes classical certificates above the floor back.
 6. Remove the old roots from `device_ca` and `caller_ca`, and revoke what they issued.
 
-**The relay's own certificate** may be ML-DSA too, when it comes from a private CA (machines name its roots in `ca`, callers in `--relay-ca`); public CAs do not issue ML-DSA certificates yet. A machine with `require_ml_dsa: true` in its `relay` section, and a caller with `--require-ml-dsa`, refuse a relay certificate that is not ML-DSA throughout (after the usual checks, so an expired or unknown certificate says so first), the error naming the setting. A relay with `require_ml_dsa` on and a classical `tls_cert` warns at start and on reload.
+**The relay's own certificate** must be ML-DSA too, so it comes from a private CA: machines name its roots in `ca`, callers in `--relay-ca`. Public CAs do not issue ML-DSA certificates yet, and the OS trust store holds no ML-DSA roots, so a machine or caller that requires ML-DSA refuses to start without that CA, and says so. Machines and callers refuse a relay certificate that is not ML-DSA throughout (or, with ML-DSA off, one below the floor), after the usual checks, so an expired or unknown certificate says so first. The error names the setting. The relay itself refuses to start when its `tls_cert` is not ML-DSA throughout while `require_ml_dsa` is on, or is below the floor while it is off; the error names `tls_cert` and `require_ml_dsa`. A reload with such a certificate fails and keeps the old configuration.
 
-**What this does not cover.** `require_ml_dsa` and `--require-ml-dsa` are about certificates: the device and caller certificates, their CAs, and the relay's certificate. They are not end-to-end post-quantum authentication yet: in org mode the caller's signed papers are checked by the `PapersVerifier`, whose signatures are the identity service's (Ed25519 today), and actp tokens are shared secrets checked by hash. Both travel inside the end-to-end TLS, whose key exchange is post-quantum, but a forged paper signature would still be a classical forgery.
+**What this does not cover.** `require_ml_dsa` and the caller's default are about certificates: the device and caller certificates, their CAs, and the relay's certificate. They are not end-to-end post-quantum authentication yet: in org mode the caller's signed papers are checked by the `PapersVerifier`, whose signatures are the identity service's (Ed25519 today), and actp tokens are shared secrets checked by hash. Both travel inside the end-to-end TLS, whose key exchange is post-quantum, but a forged paper signature would still be a classical forgery.
 
-Keep `require_ml_dsa` off while any machine uses a hardware key that cannot be ML-DSA (above): such a machine stays on ECDSA P-384 and would be refused.
+Set `require_ml_dsa: false` while any machine uses a hardware key that cannot be ML-DSA (above): such a machine stays on ECDSA P-384, which only the floor takes.
 
 ### Callers
 
-A caller needs a caller certificate from `caller_ca`, the relay's roots (or the OS store), and the org's device roots, to check the machine:
+A caller needs a caller certificate from `caller_ca`, the relay's roots (a private ML-DSA CA), and the org's device roots, to check the machine:
 
 ```bash
 actp claude@https://relay.example.com --relay-machine C02XK1ABJG5H \
@@ -214,7 +218,7 @@ actp claude@https://relay.example.com --relay-machine C02XK1ABJG5H \
   --device-ca device-ca.pem --token-env ACTP_TOKEN
 ```
 
-`--require-ml-dsa` refuses a machine certificate that is not ML-DSA throughout, as the relay's `require_ml_dsa` does (see Certificates and ML-DSA); off by default. `--device-crl FILE` (repeatable) gives the device revocation lists, re-read before every connection; the bridge refuses to start without one unless told `--no-device-crl`, because only a caller's own check keeps a compromised relay from presenting a revoked machine certificate. `--machine-name cn|dns|uri` says which certificate name is the address, and must match the relay's `machine_name`. The Go `actp` has none of this. A program using the bridge library sets `actp_client::Options::relay` to an `actp_client::RelayRoute` (`RelayRoute::from_files` builds one from the same files; `RelayRoute::from_files_with` takes `require_ml_dsa` too).
+By default the caller refuses a machine certificate or a relay certificate that is not ML-DSA throughout, as the relay's `require_ml_dsa` does (see Certificates and ML-DSA), and needs `--relay-ca`. `--allow-classical`, for a migration only, takes classical certificates above the floor instead, and lets `--relay-ca` fall back to the OS store. `--device-crl FILE` (repeatable) gives the device revocation lists, re-read before every connection; the bridge refuses to start without one unless told `--no-device-crl`, because only a caller's own check keeps a compromised relay from presenting a revoked machine certificate. `--machine-name cn|dns|uri` says which certificate name is the address, and must match the relay's `machine_name`. The Go `actp` has none of this. A program using the bridge library sets `actp_client::Options::relay` to an `actp_client::RelayRoute` (`RelayRoute::from_files` builds one from the same files and requires ML-DSA; `RelayRoute::from_files_with` takes `require_ml_dsa` too, `false` being `--allow-classical`).
 
 The caller opens `wss://<relay>/relay/v1/tunnel/<machine>` (subprotocol `actp-relay-tunnel.v1`) with its caller certificate. Inside the tunnel it opens TLS 1.3 (ALPN `actp-e2e.v1`, required by both ends; no session resumption) and accepts the machine's certificate only if it chains to the device roots, is not revoked by the given lists, is valid for client use (as at the relay) and names exactly the machine asked for. Then it speaks actp as usual.
 
@@ -322,7 +326,7 @@ curl -H "Authorization: Bearer $ADMIN" https://relay.example.com/relay/v1/machin
 }
 ```
 
-Every machine the relay has seen is listed. `last_seen` is now while a machine is online; once it goes, it is when the relay last heard from it (it is saved to `machines.json` about once a minute, so after a restart it can be up to a minute early). `sessions` counts the callers connected to it now. `key_algorithm` is the key type of the certificate the machine last came online with on its pinned key (`ML-DSA-65`, `ECDSA`, `Ed25519`, `RSA`, …), and `ml_dsa` whether that certificate is ML-DSA throughout, its key and every signature up to the root: what `require_ml_dsa` takes. Both are `null` until a machine comes online after its pin was set or moved. `certificates` counts the listed machines by `ml_dsa`: `classical` is how many `require_ml_dsa` would cut off now, `unknown` how many it cannot tell yet.
+Every machine the relay has seen is listed. `last_seen` is now while a machine is online; once it goes, it is when the relay last heard from it (it is saved to `machines.json` about once a minute, so after a restart it can be up to a minute early). `sessions` counts the callers connected to it now. `key_algorithm` is the key type of the certificate the machine last came online with on its pinned key (`ML-DSA-65`, `ECDSA`, `Ed25519`, `RSA`, …), and `ml_dsa` whether that certificate is ML-DSA throughout, its key and every signature up to the root: what `require_ml_dsa` (the default) takes. Both are `null` until a machine comes online after its pin was set or moved. `certificates` counts the listed machines by `ml_dsa`: `classical` is how many `require_ml_dsa` would cut off now, `unknown` how many it cannot tell yet.
 
 `?machine=<address>` (repeatable, up to 1000) lists only those machines, and `?online=true` or `?online=false` only those online or offline. Percent-encode values (`+` is a plus, not a space). Any other parameter, or a malformed one, is `400 bad_query`, never ignored.
 
@@ -411,10 +415,10 @@ Admins only; see Key pinning, above.
 | --- | --- |
 | `machine_online` | `machine`, `remote`, `key_algorithm`, `ml_dsa` (as in the machine list) |
 | `machine_replaced` | `machine`, `remote`, `old_certificate`, `new_certificate` (SHA-256 fingerprints) |
-| `machine_offline` | `machine`, `seconds`, `reason` (`closed`, `silent`, `blocked`, `certificate_invalid`, `key_changed`, `key_renewed`, `repinned`, `relay stopping`, …) |
+| `machine_offline` | `machine`, `seconds`, `reason` (`closed`, `silent`, `blocked`, `certificate_invalid`, `not_ml_dsa`, `below_floor`, `key_changed`, `key_renewed`, `repinned`, `relay stopping`, …) |
 | `machine_refused` | `remote`, `route`, `reason`, and `machine` when the certificate named one |
 | `session_open` | `session`, `machine`, `caller`, `caller_certificate` (SHA-256), `caller_key_algorithm`, `caller_ml_dsa` (whether `require_ml_dsa` would take the caller certificate), `on_behalf_of` (when the caller named one), `remote` |
-| `session_closed` | `session`, `machine`, `caller`, `on_behalf_of` (when the caller named one), `opened_at`, `seconds`, `bytes_to_machine`, `bytes_to_caller`, `reason` (`closed`, `idle`, `org_stop`, `machine_offline`, `blocked`, `certificate_invalid`, `caller_blocked`, `caller_certificate_invalid`, `relay_stopping`, `error`, `upgrade_failed`) |
+| `session_closed` | `session`, `machine`, `caller`, `on_behalf_of` (when the caller named one), `opened_at`, `seconds`, `bytes_to_machine`, `bytes_to_caller`, `reason` (`closed`, `idle`, `org_stop`, `machine_offline`, `blocked`, `certificate_invalid`, `caller_blocked`, `caller_certificate_invalid`, `caller_not_ml_dsa`, `caller_below_floor`, `relay_stopping`, `error`, `upgrade_failed`) |
 | `connection_refused` | `remote` (the address, or the IPv6 /64, at its limit), and `machine` when it was the machine's limit |
 | `machine_key_continued` | `machine`, `old_key`, `new_key` (SHA-256 of the public keys): the pin moved with the old key's proof |
 | `machine_key_renewed` | `machine`, `old_key`, `new_key`: the pin moved by the renewal window |
@@ -447,31 +451,31 @@ What a caller asked of a machine (which agent, which link) is inside the encrypt
 
 | Value | Key exchange | TLS versions |
 | --- | --- | --- |
-| `pq-only` | X25519MLKEM768 only | 1.3 only |
+| `pq-only` | X25519MLKEM768 only, with AES-256-GCM or ChaCha20-Poly1305 (no AES-128) | 1.3 only |
 | `prefer-pq` | X25519MLKEM768 first, then X25519, P-256, P-384 (the Go build also offers SecP256r1MLKEM768, SecP384r1MLKEM1024 and P-521) | 1.3, and 1.2 where the hop allows it (the issuer, a server's own HTTPS; the relay and end-to-end TLS are 1.3 only anyway) |
 
-Set, the value applies to every hop. Unset (or empty), each hop gets the default that fits who may be at the other end:
+Set, the value applies to every hop. Unset (or empty), every hop is `pq-only`:
 
-| Hop | Unset | Why |
+| Hop | Unset | Note |
 | --- | --- | --- |
 | A machine's or caller's WSS to the relay (sessions, the management API, key continuity) | `pq-only` | ACTP at both ends: the relay terminates TLS itself, so nobody else's proxy can sit in between |
 | The end-to-end TLS between a caller and a machine | `pq-only` | ACTP at both ends |
-| The relay's own listener | `prefer-pq` | admins reach it with curl (`/relay/v1/machines`, the audit, `/relay/v1/stop`), and a distribution's curl may have no ML-KEM. A session with a device or caller certificate is an ACTP hop all the same: over any other key exchange than X25519MLKEM768 its routes answer 403 (`bad_device_certificate`, `bad_caller_certificate`) and say why, unless the relay has `ACROPOLIS_TLS_KEX=prefer-pq` |
-| A server's own HTTPS (`tls_cert`) | `prefer-pq` | health checks, curl, a customer's TLS proxy in front of it |
-| A bridge's direct server URL, `actp agents`, the dashboard's remotes (Go and Rust) | `prefer-pq` | the server may sit behind someone else's proxy or load balancer |
-| The relay's issuer | `prefer-pq` | the org's identity service, often behind a cloud load balancer |
+| The relay's own listener | `pq-only` | admins reach it with curl (`/relay/v1/machines`, the audit, `/relay/v1/stop`); a curl without ML-KEM needs `ACROPOLIS_TLS_KEX=prefer-pq` at the relay, which then takes classical key exchange from machines and callers too |
+| A server's own HTTPS (`tls_cert`) | `pq-only` | health checks, curl or a customer's TLS proxy without ML-KEM need `prefer-pq` |
+| A bridge's direct server URL, `actp agents`, the dashboard's remotes (Go and Rust) | `pq-only` | a server behind someone else's proxy or load balancer without ML-KEM needs `prefer-pq` on the bridge's side |
+| The relay's issuer | `pq-only` | an identity service behind a cloud load balancer without ML-KEM needs `prefer-pq` at the relay |
 
-Not every hop in relay mode is ACTP at both ends: the issuer is the org's own service. Anything else refuses to start, naming the setting and the two values. Each program logs the policy once at start (`tls.policy`: `set`, and the policy of ACTP hops and edge hops). The Go build has only edge hops, so unset it uses `prefer-pq`; there, `pq-only` with `GODEBUG=tlsmlkem=0` (which removes X25519MLKEM768 from Go) refuses to start too.
+`prefer-pq` is the escape hatch for a peer that cannot do post-quantum key exchange; set it only where one is in the way. Anything else refuses to start, naming the setting and the two values. Each program logs the policy once at start (`tls.policy`: `set`, and the policy of ACTP hops and edge hops). The Go build has only edge hops, and unset it uses `pq-only` too; there, `pq-only` with `GODEBUG=tlsmlkem=0` (which removes X25519MLKEM768 from Go) refuses to start.
 
-Under `pq-only`, a peer without X25519MLKEM768 fails the handshake, and the error says so and names the setting, for example `received fatal alert: HandshakeFailure: the peer refused the handshake, most likely because it has no post-quantum key exchange (ACROPOLIS_TLS_KEX=pq-only accepts only X25519MLKEM768 over TLS 1.3; …set ACROPOLIS_TLS_KEX=prefer-pq)`. The usual cause is TLS inspection on a corporate network: the inspecting proxy answers the handshake itself and may have no ML-KEM. Relay mode cannot work through inspection in any case (the proxy cannot present the device or caller certificate), so exempt the relay's host from inspection. For a bridge reaching a server over HTTPS through such a proxy, leave the setting unset or set `prefer-pq` on the bridge's side.
+Under `pq-only`, a peer without X25519MLKEM768 fails the handshake, and the error says so and names the setting, for example `received fatal alert: HandshakeFailure: the peer refused the handshake, most likely because it has no post-quantum key exchange (ACROPOLIS_TLS_KEX=pq-only accepts only X25519MLKEM768 over TLS 1.3; …set ACROPOLIS_TLS_KEX=prefer-pq)`. The usual cause is TLS inspection on a corporate network: the inspecting proxy answers the handshake itself and may have no ML-KEM. Relay mode cannot work through inspection in any case (the proxy cannot present the device or caller certificate), so exempt the relay's host from inspection. For a bridge reaching a server over HTTPS through such a proxy, set `prefer-pq` on the bridge's side.
 
-Plain HTTP has no key exchange at all. Under `pq-only` an `http://` or `ws://` server URL to a host that is not loopback (`localhost`, 127.0.0.0/8, `::1`; not `::ffff:127.0.0.1`) is refused at start, naming the setting and the URL; under `prefer-pq` (and so, unset, for direct server URLs) it is taken with a warning. The Go clients also refuse any redirect from `https://` to `http://`, whatever the setting, since the request carries the token.
+Plain HTTP has no key exchange at all. Under `pq-only` an `http://` or `ws://` server URL to a host that is not loopback (`localhost`, 127.0.0.0/8, `::1`; not `::ffff:127.0.0.1`) is refused at start, naming the setting and the URL; under `prefer-pq` it is taken with a warning. Unset is `pq-only`, so unset it is refused too. The Go clients also refuse any redirect from `https://` to `http://`, whatever the setting, since the request carries the token.
 
 To see what a hop negotiates, run one handshake with the configuration the program ships, and nothing else (no request is sent):
 
 ```
 $ actp tls-check --config ~/.actp/config.yaml        # a machine: its relay
-ACROPOLIS_TLS_KEX unset: pq-only between ACTP programs, prefer-pq at the edge
+ACROPOLIS_TLS_KEX unset: pq-only (every hop)
 relay	relay.example.com:443	TLSv1_3	X25519MLKEM768	OK
 
 $ ACROPOLIS_TLS_KEX=pq-only actp-relay tls-check --config /etc/actp-relay/actp-relay.yaml   # the relay: its issuer

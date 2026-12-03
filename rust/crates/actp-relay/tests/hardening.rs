@@ -463,7 +463,7 @@ async fn a_machine_moves_to_its_next_key_with_the_old_keys_proof() {
         cert: cert.to_string_lossy().into_owned(),
         key: key.to_string_lossy().into_owned(),
         ca: dir.join("relay-ca.pem").to_string_lossy().into_owned(),
-        require_ml_dsa: false,
+        require_ml_dsa: true,
     };
     let tokens = format!(
         "  tokens:\n    - name: it\n      hash: \"{}\"\n      agents: [\"*\"]\n      workspaces: [\"*\"]\n      default_workspace: site\n",
@@ -576,7 +576,7 @@ fn a_swap_cut_short_is_repaired_at_start_and_a_key_never_lands_without_its_certi
         cert: cert.0.to_string_lossy().into_owned(),
         key: cert.1.to_string_lossy().into_owned(),
         ca: pki.dir.join("relay-ca.pem").to_string_lossy().into_owned(),
-        require_ml_dsa: false,
+        require_ml_dsa: true,
     };
     // The key moved in, the certificate did not: the machine could not start.
     let cert = device_for_days(&pki, "laptop-a", "current", 365);
@@ -642,7 +642,7 @@ async fn continuity_laptop(
         cert: cert.0.to_string_lossy().into_owned(),
         key: cert.1.to_string_lossy().into_owned(),
         ca: pki.dir.join("relay-ca.pem").to_string_lossy().into_owned(),
-        require_ml_dsa: false,
+        require_ml_dsa: true,
     };
     start_laptop_full(pki, "laptop-a", env.port, cert.clone(), "", None, |o| {
         o.continuity = Some(files.clone());
@@ -930,10 +930,8 @@ async fn continuity_proofs_are_checked() {
 }
 
 #[test]
-fn continuity_proofs_work_for_each_key_type_and_only_as_signed() {
-    use rcgen::{
-        CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256, PKCS_ECDSA_P384_SHA384, PKCS_ED25519,
-    };
+fn continuity_proofs_work_for_each_allowed_key_type_and_only_as_signed() {
+    use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P384_SHA384};
     use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
     let cert_for = |key: &KeyPair| {
         CertificateParams::new(vec![])
@@ -943,13 +941,7 @@ fn continuity_proofs_work_for_each_key_type_and_only_as_signed() {
             .der()
             .to_vec()
     };
-    let other = cert_for(&KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap());
-    // RSA keys cannot be generated with ring: a fixed test key, used only here.
-    let rsa = KeyPair::from_pem_and_sign_algo(
-        include_str!("fixtures/rsa-2048-test.key"),
-        &rcgen::PKCS_RSA_SHA256,
-    )
-    .unwrap();
+    let other = cert_for(&KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap());
     let keys = [
         (
             KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap(),
@@ -963,16 +955,10 @@ fn continuity_proofs_work_for_each_key_type_and_only_as_signed() {
             KeyPair::generate_for(&rcgen::PKCS_ML_DSA_44).unwrap(),
             0x0904,
         ),
-        (KeyPair::generate_for(&PKCS_ED25519).unwrap(), 0x0807),
-        (
-            KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap(),
-            0x0403,
-        ),
         (
             KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap(),
             0x0503,
         ),
-        (rsa, 0x0804),
     ];
     for (key, want) in &keys {
         let alg = key.algorithm();
@@ -994,5 +980,50 @@ fn continuity_proofs_work_for_each_key_type_and_only_as_signed() {
         ));
         assert!(!actp_proto::relay::rekey_verify(&cert, 0x0401, &msg, &sig));
         assert!(!actp_proto::relay::rekey_verify(&cert, 0xffff, &msg, &sig));
+    }
+}
+
+#[test]
+fn continuity_proofs_by_ed25519_p256_or_rsa_keys_are_refused() {
+    use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256, PKCS_ED25519};
+    use rustls::SignatureScheme as S;
+    use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+    // RSA-2048 from a fixture, generated once for the tests.
+    let rsa = KeyPair::from_pem_and_sign_algo(
+        include_str!("fixtures/rsa-2048-test.key"),
+        &rcgen::PKCS_RSA_SHA256,
+    )
+    .unwrap();
+    let keys = [
+        (KeyPair::generate_for(&PKCS_ED25519).unwrap(), S::ED25519),
+        (
+            KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap(),
+            S::ECDSA_NISTP256_SHA256,
+        ),
+        (rsa, S::RSA_PSS_SHA256),
+    ];
+    let msg = actp_proto::relay::rekey_message("laptop-a", &"ab".repeat(32), b"next leaf");
+    for (key, scheme) in keys {
+        let alg = key.algorithm();
+        let der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
+        // The machine will not sign one...
+        let e = actp_proto::relay::rekey_sign(&der, &msg).unwrap_err();
+        assert!(e.contains("only ML-DSA and ECDSA P-384"), "{alg:?}: {e}");
+        // ...and the relay will not take a valid one made by hand.
+        let signer = actp_proto::tls::provider(actp_proto::tls::Hop::Actp)
+            .key_provider
+            .load_private_key(der)
+            .unwrap()
+            .choose_scheme(&[scheme])
+            .unwrap();
+        let sig = signer.sign(&msg).unwrap();
+        let cert = CertificateParams::new(vec![])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        assert!(
+            !actp_proto::relay::rekey_verify(cert.der(), u16::from(scheme), &msg, &sig),
+            "{alg:?}"
+        );
     }
 }

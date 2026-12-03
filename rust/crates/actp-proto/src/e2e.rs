@@ -126,21 +126,21 @@ pub fn server_config(
 /// certificate check that accepts exactly a device certificate under
 /// `device_roots`, not revoked by `device_crls` (end entity only; a list
 /// past its next-update time fails closed, as at the relay), whose
-/// `which` name is `machine`.
+/// `which` name is `machine`, and that is ML-DSA throughout.
 pub fn client_config(
     device_roots: &[CertificateDer<'_>],
     device_crls: &[CertificateRevocationListDer<'_>],
     which: MachineName,
     machine: &str,
 ) -> Result<Arc<rustls::ClientConfig>, String> {
-    client_config_with(device_roots, device_crls, which, machine, false)
+    client_config_with(device_roots, device_crls, which, machine, true)
 }
 
-/// [`client_config`], and with `require_ml_dsa` (the caller's
-/// `--require-ml-dsa`) a machine certificate that is not ML-DSA throughout
-/// ([`crate::pki::not_ml_dsa`]: its key, and every signature up to the
-/// device root) fails the handshake, the error naming the setting. Off,
-/// Ed25519, ECDSA, RSA and ML-DSA device certificates are all accepted.
+/// [`client_config`] with the caller's choice: `require_ml_dsa` (the
+/// default; off with `--allow-classical`) refuses a machine certificate
+/// that is not ML-DSA throughout ([`crate::pki::not_ml_dsa`]); off, one below
+/// the classical floor ([`crate::pki::below_floor`]). Either way the error
+/// names the setting.
 pub fn client_config_with(
     device_roots: &[CertificateDer<'_>],
     device_crls: &[CertificateRevocationListDer<'_>],
@@ -261,18 +261,13 @@ impl ServerCertVerifier for MachineVerifier {
             Ok(name) if name == self.machine => {}
             _ => return Err(invalid(CertificateError::NotValidForName)),
         }
-        if self.require_ml_dsa {
-            let chain: Vec<CertificateDer<'_>> = std::iter::once(end_entity.clone())
-                .chain(intermediates.iter().cloned())
-                .collect();
-            if let Some(why) = crate::pki::not_ml_dsa(&chain) {
-                return Err(crate::pki::Refused {
-                    whose: "the machine's device certificate",
-                    setting: "--require-ml-dsa",
-                    why,
-                }
-                .into_rustls());
-            }
+        let chain: Vec<CertificateDer<'_>> = std::iter::once(end_entity.clone())
+            .chain(intermediates.iter().cloned())
+            .collect();
+        if let Some(r) = crate::pki::Rule::caller(self.require_ml_dsa)
+            .refuse("the machine's device certificate", &chain)
+        {
+            return Err(r.into_rustls());
         }
         Ok(ServerCertVerified::assertion())
     }

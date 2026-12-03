@@ -74,7 +74,7 @@ pub struct Tunnel {
 /// Relay mode (docs/relay.md): the machine connects out to one relay over
 /// WSS with its device certificate and serves the callers the relay routes
 /// to it. Nothing listens on the machine. Not part of the Go server.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Relay {
     /// `wss://host[:port]`.
     pub url: String,
@@ -82,13 +82,31 @@ pub struct Relay {
     pub cert: String,
     /// The device certificate's private key (PEM).
     pub key: String,
-    /// Roots that sign the relay's certificate (PEM). Empty: the OS trust store.
+    /// Roots that sign the relay's certificate (PEM). Empty: the OS trust
+    /// store, which only `require_ml_dsa: false` allows.
     pub ca: String,
-    /// Off by default. On, the relay's own certificate must be ML-DSA
-    /// throughout (its key and every signature up to the root), as the
-    /// relay's `require_ml_dsa` asks of device and caller certificates.
+    /// On by default: the relay's own certificate must be ML-DSA throughout
+    /// (its key and every signature up to the root), so `ca` must name a
+    /// private ML-DSA CA. Off, for a migration only: it must clear the
+    /// classical floor ([`actp_proto::pki::FLOOR`]).
     pub require_ml_dsa: bool,
 }
+
+impl Default for Relay {
+    fn default() -> Self {
+        Relay {
+            url: String::new(),
+            cert: String::new(),
+            key: String::new(),
+            ca: String::new(),
+            require_ml_dsa: true,
+        }
+    }
+}
+
+/// Why `require_ml_dsa` cannot work with an empty `ca`, for every place
+/// that checks it.
+pub const RELAY_CA_REQUIRED: &str = "relay require_ml_dsa is on (the default), so relay ca must name a private ML-DSA CA: the OS trust store holds no ML-DSA roots; set relay ca, or require_ml_dsa: false during a migration";
 
 /// Org mode (docs/relay.md): callers present signed papers from the
 /// organization's identity service instead of actp tokens. A papers
@@ -598,6 +616,9 @@ impl Config {
                         "relay mode needs the device certificate: set relay cert and key".into(),
                     );
                 }
+                if r.require_ml_dsa && r.ca.is_empty() {
+                    errs.push(RELAY_CA_REQUIRED.into());
+                }
                 if s.tunnel.mode != "off" {
                     errs.push("relay mode and a tunnel cannot be used together".into());
                 }
@@ -1008,7 +1029,7 @@ impl Decoder {
                                 "key" => r.key = self.string(v, &k).unwrap_or_default(),
                                 "ca" => r.ca = self.string(v, &k).unwrap_or_default(),
                                 "require_ml_dsa" => {
-                                    r.require_ml_dsa = self.boolean(v, &k).unwrap_or_default()
+                                    r.require_ml_dsa = self.boolean(v, &k).unwrap_or(true)
                                 }
                                 _ => self.unknown(&k),
                             }
@@ -1404,12 +1425,21 @@ remotes:
 
     #[test]
     fn relay_mode() {
-        let base = "server:\n  relay:\n    url: wss://relay.example.com\n    cert: /d/device.pem\n    key: /d/device.key\n";
+        let base = "server:\n  relay:\n    url: wss://relay.example.com\n    cert: /d/device.pem\n    key: /d/device.key\n    ca: /d/relay-ca.pem\n";
         let c = Config::parse(base).unwrap();
         c.validate().unwrap();
         let r = c.server.unwrap().relay.unwrap();
         assert_eq!(r.url, "wss://relay.example.com");
-        assert!(r.ca.is_empty());
+        assert!(r.require_ml_dsa, "on by default");
+        // The OS trust store holds no ML-DSA roots: an empty ca needs the
+        // setting turned off.
+        let no_ca = base.replace("    ca: /d/relay-ca.pem\n", "");
+        let e = Config::parse(&no_ca).unwrap().validate().unwrap_err().0;
+        assert!(e.contains("private ML-DSA CA"), "{e}");
+        let off = Config::parse(&format!("{no_ca}    require_ml_dsa: false\n")).unwrap();
+        off.validate().unwrap();
+        let r = off.server.unwrap().relay.unwrap();
+        assert!(r.ca.is_empty() && !r.require_ml_dsa);
         for (bad, want) in [
             (base.replace("wss://", "https://"), "must start with wss://"),
             (

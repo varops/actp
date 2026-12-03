@@ -45,8 +45,8 @@ Usage:
   actp version
 
 Environment:
-  ACROPOLIS_TLS_KEX   pq-only: post-quantum key exchange only, TLS 1.3 only
-                      prefer-pq (the default here): post-quantum first, classical fallback
+  ACROPOLIS_TLS_KEX   pq-only (the default): post-quantum key exchange only, TLS 1.3 only
+                      prefer-pq: post-quantum first, classical fallback
 `
 
 func main() {

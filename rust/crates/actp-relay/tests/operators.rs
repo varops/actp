@@ -130,8 +130,8 @@ async fn nobody_but_an_operator_gets_anything() {
     std::fs::create_dir_all(&foreign_dir).unwrap();
     let foreign_pki = Pki {
         dir: foreign_dir.clone(),
-        relay_ca: rcgen::Issuer::new(ca("r").0, rcgen::KeyPair::generate().unwrap()),
-        device_ca: rcgen::Issuer::new(ca("x").0, rcgen::KeyPair::generate().unwrap()),
+        relay_ca: rcgen::Issuer::new(ca("r").0, new_key()),
+        device_ca: rcgen::Issuer::new(ca("x").0, new_key()),
         caller_ca: foreign_ca,
     };
     std::fs::copy(

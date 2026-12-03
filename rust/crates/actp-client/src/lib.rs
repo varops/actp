@@ -88,10 +88,13 @@ pub type MachineTls = Arc<dyn Fn() -> Result<Arc<rustls::ClientConfig>, String> 
 
 impl RelayRoute {
     /// A route from PEM files: the caller certificate and key the relay
-    /// asks for, the roots for the relay's own certificate (`None`: the OS
-    /// store), the org's device roots and revocation lists (PEM or DER) for
-    /// the machine's certificate, and which name in it is the address. The
-    /// device roots and lists are read again before every connection.
+    /// asks for, the roots for the relay's own certificate (a private
+    /// ML-DSA CA; `None`, the OS store, needs [`RelayRoute::from_files_with`]
+    /// with `require_ml_dsa` off), the org's device roots and revocation
+    /// lists (PEM or DER) for the machine's certificate, and which name in
+    /// it is the address. The relay and machine certificates must be ML-DSA
+    /// throughout. The device roots and lists are read again before every
+    /// connection.
     ///
     /// Without revocation lists a revoked machine certificate is accepted:
     /// revoking a machine at the relay does not protect a caller from a
@@ -113,13 +116,15 @@ impl RelayRoute {
             device_ca,
             device_crls,
             which,
-            false,
+            true,
         )
     }
 
-    /// [`RelayRoute::from_files`], and with `require_ml_dsa` a machine
+    /// [`RelayRoute::from_files`] with the caller's choice: `require_ml_dsa`
+    /// (the default; off with `--allow-classical`) refuses a machine
     /// certificate ([`actp_proto::e2e::client_config_with`]) or a relay
-    /// certificate that is not ML-DSA throughout is refused.
+    /// certificate that is not ML-DSA throughout; off, one below the
+    /// classical floor ([`actp_proto::pki::below_floor`]).
     #[allow(clippy::too_many_arguments)]
     pub fn from_files_with(
         machine: &str,
@@ -151,6 +156,10 @@ impl RelayRoute {
                     roots.add(c).map_err(|e| format!("{}: {e}", p.display()))?;
                 }
             }
+            // The OS trust store holds no ML-DSA roots.
+            None if require_ml_dsa => {
+                return Err("ML-DSA is required (the default), so --relay-ca must name a private ML-DSA CA: the OS trust store holds no ML-DSA roots; pass --relay-ca, or --allow-classical during a migration".into());
+            }
             None => {
                 for c in rustls_native_certs::load_native_certs().certs {
                     let _ = roots.add(c);
@@ -162,19 +171,14 @@ impl RelayRoute {
         let builder = rustls::ClientConfig::builder_with_provider(provider.clone())
             .with_protocol_versions(&[&rustls::version::TLS13])
             .map_err(|e| e.to_string())?;
-        // With require_ml_dsa, the relay's own certificate must be ML-DSA
-        // throughout too, not only the machine's.
-        let builder = if require_ml_dsa {
-            builder.dangerous().with_custom_certificate_verifier(
-                actp_proto::pki::ml_dsa_only_server_verifier(
-                    Arc::new(roots),
-                    provider,
-                    "--require-ml-dsa",
-                )?,
-            )
-        } else {
-            builder.with_root_certificates(roots)
-        };
+        // The relay's own certificate meets the same rule as the machine's.
+        let builder = builder.dangerous().with_custom_certificate_verifier(
+            actp_proto::pki::relay_server_verifier(
+                Arc::new(roots),
+                provider,
+                actp_proto::pki::Rule::caller(require_ml_dsa),
+            )?,
+        );
         let relay_tls = builder
             .with_client_auth_cert(certs(caller_cert)?, key)
             .map_err(|e| format!("{}: {e}", caller_cert.display()))?;

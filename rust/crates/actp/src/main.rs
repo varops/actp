@@ -29,7 +29,7 @@ Usage:
 Environment:
   ACROPOLIS_TLS_KEX    pq-only: post-quantum key exchange only, TLS 1.3 only, on every hop
                        prefer-pq: post-quantum first, classical fallback, on every hop
-                       unset: pq-only between ACTP programs, prefer-pq at the edge
+                       unset: pq-only on every hop
 
 Bridge options:
   --token-env NAME     read the token from this environment variable
@@ -39,6 +39,13 @@ Bridge options:
   --name NAME          client name shown on the server (default: host name)
   --log-file PATH      write debug logs here (stdout is ACP)
   --config FILE        config file with saved remotes
+
+Relay options (docs/relay.md):
+  --relay-machine NAME --relay-cert FILE --relay-key FILE --relay-ca FILE --device-ca FILE
+  --device-crl FILE    device revocation list (repeatable), or --no-device-crl
+  --machine-name cn|dns|uri
+  --allow-classical    take classical relay and machine certificates above the floor
+                       (ECDSA P-384/P-521, RSA 3072+); default: ML-DSA throughout only
 ";
 
 /// A failure with an exit code; the message (if any) goes to stderr as `actp: <msg>`.
@@ -205,7 +212,7 @@ async fn cmd_bridge(args: &[String]) -> Result<(), Exit> {
             "device-crl",
             "machine-name",
         ],
-        &["yes", "no", "no-device-crl", "require-ml-dsa"],
+        &["yes", "no", "no-device-crl", "allow-classical"],
     )?;
     if !f.rest.is_empty() {
         let prompt = f.get("p").or(f.get("prompt")).unwrap_or("");
@@ -330,9 +337,8 @@ async fn cmd_bridge(args: &[String]) -> Result<(), Exit> {
                     &need("device-ca")?,
                     &crls,
                     which,
-                    // Once every device has rotated to ML-DSA: refuse a
-                    // machine certificate that is not ML-DSA throughout.
-                    f.get("require-ml-dsa") == Some("true"),
+                    // ML-DSA throughout unless lifted for a migration.
+                    f.get("allow-classical") != Some("true"),
                 )
                 .map_err(fail)?,
             )
