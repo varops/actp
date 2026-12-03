@@ -381,6 +381,7 @@ async fn the_machine_checks_its_relay_with_the_config_it_dials_with() {
         cert: laptop.0.to_string_lossy().into_owned(),
         key: laptop.1.to_string_lossy().into_owned(),
         ca: pki.dir.join("relay-ca.pem").to_string_lossy().into_owned(),
+        require_ml_dsa: false,
     };
     let ups = vec![
         actp_server::relay::tls_check_target(&relay(pq_port)).unwrap(),
@@ -444,6 +445,7 @@ async fn the_relay_listener_takes_a_classical_client_unless_set_to_pq_only() {
             .to_string_lossy()
             .into_owned(),
         ca: pki.dir.join("relay-ca.pem").to_string_lossy().into_owned(),
+        require_ml_dsa: false,
     })
     .unwrap();
     let groups: Vec<NamedGroup> = machine

@@ -79,6 +79,8 @@ pub fn scratch(name: &str) -> PathBuf {
 
 pub struct Pki {
     pub dir: PathBuf,
+    /// The CA of the relay's own certificate (`relay-ca.pem`).
+    pub relay_ca: Issuer<'static, KeyPair>,
     pub device_ca: Issuer<'static, KeyPair>,
     pub caller_ca: Issuer<'static, KeyPair>,
 }
@@ -134,6 +136,7 @@ impl Pki {
         std::fs::write(dir.join("caller-ca.pem"), cpem).unwrap();
         let pki = Pki {
             dir: dir.to_path_buf(),
+            relay_ca,
             device_ca: Issuer::new(dp, dk),
             caller_ca: Issuer::new(cp, ck),
         };
@@ -243,7 +246,7 @@ impl Pki {
         self.crl_by(&self.caller_ca, name, serials, false)
     }
 
-    fn crl_by(
+    pub fn crl_by(
         &self,
         issuer: &Issuer<'static, KeyPair>,
         name: &str,

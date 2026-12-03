@@ -56,6 +56,7 @@ server:
     cert: /etc/actp/device.pem            # the device certificate, leaf first, then intermediates
     key: /etc/actp/device.key
     ca: /etc/actp/relay-ca.pem            # roots for the relay's certificate (default: the OS store)
+    require_ml_dsa: false                 # on: refuse a relay certificate that is not ML-DSA throughout (see Certificates and ML-DSA)
   agents: …
   tokens: …
 ```
@@ -193,9 +194,13 @@ The relay's tests make certificates exactly this way and run them end to end, wi
 1. Add the ML-DSA-65 device root to `device_ca` beside the current one, and the ML-DSA-65 caller root to `caller_ca` beside its current one; reload the relay (`SIGHUP`). Give callers the new device root too (`--device-ca`). Nothing else changes: every current certificate still works.
 2. Issue each machine an ML-DSA-65 certificate under the new root, for the same address, and deliver it as the `.next` pair (Key pinning). The machine proves it with its current key, whatever its type, and the relay moves the pin (`machine_key_continued`). Machines that cannot do continuity are re-pinned by an admin, as for any new key.
 3. Issue callers ML-DSA-65 caller certificates under the new caller root, and replace their files.
-4. Check that nothing classical is left: `GET /relay/v1/machines` lists each pinned `key`; the audit shows any machine or caller still connecting with a classical certificate.
+4. Check that nothing classical is left. `GET /relay/v1/machines` gives each machine's `key_algorithm` and `ml_dsa`, and a count: wait for `"certificates": {"classical": 0, "unknown": 0}` (`?online=false` lists the machines not connected now; an `unknown` one has not come online since its pin moved). Callers are not listed anywhere: query the audit for `session_open` events with `caller_ml_dsa: false` (`GET /relay/v1/audit?kind=sessions`) and replace those callers' certificates. A machine refused by `require_ml_dsa` can no longer rotate by continuity (it cannot reach the relay), so do not skip this step: one turned on too early is fixed by turning it off again, or by an admin re-pin once the machine has its ML-DSA certificate in place.
 5. Turn on `require_ml_dsa: true` and reload. A device or caller certificate is then taken only if it is ML-DSA throughout: its own key, and every signature on its chain, up to the root's. Machines still on another key are cut off at once (`machine_offline`, reason `not_ml_dsa`) and refused (`403 bad_device_certificate`, the message naming `require_ml_dsa` and what is not ML-DSA); callers likewise (`403 bad_caller_certificate`, sessions cut with `caller_not_ml_dsa`); continuity to a classical certificate is refused (`403 rekey_certificate_not_ml_dsa`). Callers add `--require-ml-dsa`. Turning it off again (and reloading) takes classical certificates back.
 6. Remove the old roots from `device_ca` and `caller_ca`, and revoke what they issued.
+
+**The relay's own certificate** may be ML-DSA too, when it comes from a private CA (machines name its roots in `ca`, callers in `--relay-ca`); public CAs do not issue ML-DSA certificates yet. A machine with `require_ml_dsa: true` in its `relay` section, and a caller with `--require-ml-dsa`, refuse a relay certificate that is not ML-DSA throughout (after the usual checks, so an expired or unknown certificate says so first), the error naming the setting. A relay with `require_ml_dsa` on and a classical `tls_cert` warns at start and on reload.
+
+**What this does not cover.** `require_ml_dsa` and `--require-ml-dsa` are about certificates: the device and caller certificates, their CAs, and the relay's certificate. They are not end-to-end post-quantum authentication yet: in org mode the caller's signed papers are checked by the `PapersVerifier`, whose signatures are the identity service's (Ed25519 today), and actp tokens are shared secrets checked by hash. Both travel inside the end-to-end TLS, whose key exchange is post-quantum, but a forged paper signature would still be a classical forgery.
 
 Keep `require_ml_dsa` off while any machine uses a hardware key that cannot be ML-DSA (above): such a machine stays on ECDSA P-384 and would be refused.
 
@@ -310,12 +315,14 @@ curl -H "Authorization: Bearer $ADMIN" https://relay.example.com/relay/v1/machin
   "machines": [
     {"machine": "C02XK1ABJG5H", "online": true, "connected_since": "2026-11-16T09:12:03.120Z",
      "first_seen": "2026-11-02T08:00:41.000Z", "last_seen": "2026-11-16T10:40:00.512Z", "sessions": 1,
-     "key": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "key_until": "2027-11-02T08:00:00.000Z"}
-  ]
+     "key": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "key_until": "2027-11-02T08:00:00.000Z",
+     "key_algorithm": "ML-DSA-65", "ml_dsa": true}
+  ],
+  "certificates": {"ml_dsa": 1, "classical": 0, "unknown": 0}
 }
 ```
 
-Every machine the relay has seen is listed. `last_seen` is now while a machine is online; once it goes, it is when the relay last heard from it (it is saved to `machines.json` about once a minute, so after a restart it can be up to a minute early). `sessions` counts the callers connected to it now.
+Every machine the relay has seen is listed. `last_seen` is now while a machine is online; once it goes, it is when the relay last heard from it (it is saved to `machines.json` about once a minute, so after a restart it can be up to a minute early). `sessions` counts the callers connected to it now. `key_algorithm` is the key type of the certificate the machine last came online with on its pinned key (`ML-DSA-65`, `ECDSA`, `Ed25519`, `RSA`, …), and `ml_dsa` whether that certificate is ML-DSA throughout, its key and every signature up to the root: what `require_ml_dsa` takes. Both are `null` until a machine comes online after its pin was set or moved. `certificates` counts the listed machines by `ml_dsa`: `classical` is how many `require_ml_dsa` would cut off now, `unknown` how many it cannot tell yet.
 
 `?machine=<address>` (repeatable, up to 1000) lists only those machines, and `?online=true` or `?online=false` only those online or offline. Percent-encode values (`+` is a plus, not a space). Any other parameter, or a malformed one, is `400 bad_query`, never ignored.
 
@@ -402,11 +409,11 @@ Admins only; see Key pinning, above.
 
 | Event | Fields |
 | --- | --- |
-| `machine_online` | `machine`, `remote` |
+| `machine_online` | `machine`, `remote`, `key_algorithm`, `ml_dsa` (as in the machine list) |
 | `machine_replaced` | `machine`, `remote`, `old_certificate`, `new_certificate` (SHA-256 fingerprints) |
 | `machine_offline` | `machine`, `seconds`, `reason` (`closed`, `silent`, `blocked`, `certificate_invalid`, `key_changed`, `key_renewed`, `repinned`, `relay stopping`, …) |
 | `machine_refused` | `remote`, `route`, `reason`, and `machine` when the certificate named one |
-| `session_open` | `session`, `machine`, `caller`, `caller_certificate` (SHA-256), `on_behalf_of` (when the caller named one), `remote` |
+| `session_open` | `session`, `machine`, `caller`, `caller_certificate` (SHA-256), `caller_key_algorithm`, `caller_ml_dsa` (whether `require_ml_dsa` would take the caller certificate), `on_behalf_of` (when the caller named one), `remote` |
 | `session_closed` | `session`, `machine`, `caller`, `on_behalf_of` (when the caller named one), `opened_at`, `seconds`, `bytes_to_machine`, `bytes_to_caller`, `reason` (`closed`, `idle`, `org_stop`, `machine_offline`, `blocked`, `certificate_invalid`, `caller_blocked`, `caller_certificate_invalid`, `relay_stopping`, `error`, `upgrade_failed`) |
 | `connection_refused` | `remote` (the address, or the IPv6 /64, at its limit), and `machine` when it was the machine's limit |
 | `machine_key_continued` | `machine`, `old_key`, `new_key` (SHA-256 of the public keys): the pin moved with the old key's proof |

@@ -415,6 +415,7 @@ async fn a_relay_cannot_answer_as_the_machine() {
             cert: cert.0.to_string_lossy().into_owned(),
             key: cert.1.to_string_lossy().into_owned(),
             ca: String::new(),
+            require_ml_dsa: false,
         })
         .unwrap()
     };

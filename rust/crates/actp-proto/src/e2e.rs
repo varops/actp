@@ -205,28 +205,6 @@ struct MachineVerifier {
     require_ml_dsa: bool,
 }
 
-/// The error for a machine certificate refused under `--require-ml-dsa`.
-/// Its `Debug` is its message too: rustls shows this error with `{:?}`.
-struct NotMlDsa(String);
-
-impl std::fmt::Debug for NotMlDsa {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Display::fmt(self, f)
-    }
-}
-
-impl std::fmt::Display for NotMlDsa {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "the machine's device certificate is refused under --require-ml-dsa: {}",
-            self.0
-        )
-    }
-}
-
-impl std::error::Error for NotMlDsa {}
-
 fn invalid(e: CertificateError) -> rustls::Error {
     rustls::Error::InvalidCertificate(e)
 }
@@ -288,9 +266,12 @@ impl ServerCertVerifier for MachineVerifier {
                 .chain(intermediates.iter().cloned())
                 .collect();
             if let Some(why) = crate::pki::not_ml_dsa(&chain) {
-                return Err(invalid(CertificateError::Other(rustls::OtherError(
-                    Arc::new(NotMlDsa(why)),
-                ))));
+                return Err(crate::pki::Refused {
+                    whose: "the machine's device certificate",
+                    setting: "--require-ml-dsa",
+                    why,
+                }
+                .into_rustls());
             }
         }
         Ok(ServerCertVerified::assertion())

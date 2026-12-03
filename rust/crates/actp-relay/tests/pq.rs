@@ -91,6 +91,7 @@ fn machine_relay(pki: &Pki, cert: &(PathBuf, PathBuf)) -> actp_server::config::R
         cert: cert.0.to_string_lossy().into_owned(),
         key: cert.1.to_string_lossy().into_owned(),
         ca: pki.dir.join("relay-ca.pem").to_string_lossy().into_owned(),
+        require_ml_dsa: false,
     }
 }
 

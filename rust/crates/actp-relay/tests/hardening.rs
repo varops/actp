@@ -463,6 +463,7 @@ async fn a_machine_moves_to_its_next_key_with_the_old_keys_proof() {
         cert: cert.to_string_lossy().into_owned(),
         key: key.to_string_lossy().into_owned(),
         ca: dir.join("relay-ca.pem").to_string_lossy().into_owned(),
+        require_ml_dsa: false,
     };
     let tokens = format!(
         "  tokens:\n    - name: it\n      hash: \"{}\"\n      agents: [\"*\"]\n      workspaces: [\"*\"]\n      default_workspace: site\n",
@@ -575,6 +576,7 @@ fn a_swap_cut_short_is_repaired_at_start_and_a_key_never_lands_without_its_certi
         cert: cert.0.to_string_lossy().into_owned(),
         key: cert.1.to_string_lossy().into_owned(),
         ca: pki.dir.join("relay-ca.pem").to_string_lossy().into_owned(),
+        require_ml_dsa: false,
     };
     // The key moved in, the certificate did not: the machine could not start.
     let cert = device_for_days(&pki, "laptop-a", "current", 365);
@@ -640,6 +642,7 @@ async fn continuity_laptop(
         cert: cert.0.to_string_lossy().into_owned(),
         key: cert.1.to_string_lossy().into_owned(),
         ca: pki.dir.join("relay-ca.pem").to_string_lossy().into_owned(),
+        require_ml_dsa: false,
     };
     start_laptop_full(pki, "laptop-a", env.port, cert.clone(), "", None, |o| {
         o.continuity = Some(files.clone());

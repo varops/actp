@@ -200,6 +200,21 @@ pub struct MachineInfo {
     /// when that certificate expires, when known.
     pub key: Option<String>,
     pub key_until: Option<SystemTime>,
+    /// The key type of the certificate it last came online with on that
+    /// key, and whether that certificate is ML-DSA throughout (its key and
+    /// every signature up to the root), when known: what turning on
+    /// `require_ml_dsa` would do to it.
+    pub key_algorithm: Option<String>,
+    pub ml_dsa: Option<bool>,
+}
+
+/// What a certificate chain is, for the audit and the machine list: the
+/// leaf's key type, and whether the chain is ML-DSA throughout.
+fn key_kind(chain: &[CertificateDer<'_>]) -> (Option<String>, bool) {
+    (
+        chain.first().and_then(actp_proto::pki::key_algorithm),
+        actp_proto::pki::not_ml_dsa(chain).is_none(),
+    )
 }
 
 /// Who pressed or released the org-wide stop.
@@ -912,6 +927,8 @@ impl Relay {
                 sessions: sessions.get(name.as_str()).copied().unwrap_or(0),
                 key: m.seen.key.clone(),
                 key_until: (m.seen.key_until != 0).then(|| from_unix(m.seen.key_until)),
+                key_algorithm: m.seen.key_algorithm.clone(),
+                ml_dsa: m.seen.ml_dsa,
             })
             .collect()
     }
@@ -1110,6 +1127,9 @@ impl Relay {
                 m.seen.first_seen = unix(now);
             }
             m.seen.last_seen = unix(now);
+            let (algorithm, ml_dsa) = key_kind(&chain);
+            m.seen.key_algorithm = algorithm;
+            m.seen.ml_dsa = Some(ml_dsa);
             let fingerprint = chain.first().map(fingerprint);
             let replaced = m.conn.replace(Conn {
                 id,
@@ -1134,11 +1154,20 @@ impl Relay {
                 ],
             );
         }
+        let (key_algorithm, ml_dsa) = {
+            let st = self.st();
+            st.machines
+                .get(machine)
+                .map(|m| (m.seen.key_algorithm.clone(), m.seen.ml_dsa))
+                .unwrap_or_default()
+        };
         self.inner.audit.event(
             "machine_online",
             [
                 ("machine", json!(machine)),
                 ("remote", json!(remote.to_string())),
+                ("key_algorithm", json!(key_algorithm)),
+                ("ml_dsa", json!(ml_dsa)),
             ],
         );
         self.inner.seen_dirty.store(true, Ordering::SeqCst);
@@ -1365,6 +1394,9 @@ impl Relay {
             s.key = Some(new.key.clone());
             s.key_since = new.not_before;
             s.key_until = new.not_after;
+            let (algorithm, ml_dsa) = key_kind(&chain);
+            s.key_algorithm = algorithm;
+            s.ml_dsa = Some(ml_dsa);
             seen
         };
         if let Err(e) = self.inner.store.save_seen(&seen) {
@@ -1392,6 +1424,9 @@ impl Relay {
             m.seen.key = Some(new.key.clone());
             m.seen.key_since = new.not_before;
             m.seen.key_until = new.not_after;
+            let (algorithm, ml_dsa) = key_kind(&chain);
+            m.seen.key_algorithm = algorithm;
+            m.seen.ml_dsa = Some(ml_dsa);
         }
         self.forget_nonces(machine);
         // The machine reconnects on its new key by itself; a connection
@@ -1431,6 +1466,8 @@ impl Relay {
             m.seen.key = key.map(str::to_string);
             m.seen.key_since = 0;
             m.seen.key_until = 0;
+            m.seen.key_algorithm = None;
+            m.seen.ml_dsa = None;
             (had, take_offline(&mut st, machine))
         };
         self.inner.seen_dirty.store(true, Ordering::SeqCst);
@@ -1691,10 +1728,20 @@ impl Relay {
                     "sessions": m.sessions,
                     "key": m.key,
                     "key_until": m.key_until.map(rfc3339),
+                    "key_algorithm": m.key_algorithm,
+                    "ml_dsa": m.ml_dsa,
                 })
             })
             .collect();
-        json!({ "stop": self.stop_state(), "machines": list })
+        // Before turning require_ml_dsa on: how many of these machines it
+        // would refuse (`classical`), and how many are not known yet.
+        let count = |want: Option<bool>| list.iter().filter(|m| m["ml_dsa"] == json!(want)).count();
+        let certificates = json!({
+            "ml_dsa": count(Some(true)),
+            "classical": count(Some(false)),
+            "unknown": count(None),
+        });
+        json!({ "stop": self.stop_state(), "machines": list, "certificates": certificates })
     }
 }
 
@@ -1744,6 +1791,18 @@ fn warn_renewal_window(cfg: &Config) {
         tracing::info!(
             "require_ml_dsa is on: only device and caller certificates that are ML-DSA throughout are taken"
         );
+        // The relay's own certificate: machines and callers that require
+        // ML-DSA refuse a classical one.
+        use rustls_pki_types::pem::PemObject;
+        let own: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(&cfg.tls_cert)
+            .map(|i| i.filter_map(Result::ok).collect())
+            .unwrap_or_default();
+        if let Some(why) = actp_proto::pki::not_ml_dsa(&own) {
+            tracing::warn!(
+                why,
+                "the relay's own certificate (tls_cert) is not ML-DSA: machines and callers with require_ml_dsa on will refuse it"
+            );
+        }
     }
 }
 

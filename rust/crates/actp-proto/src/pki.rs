@@ -8,7 +8,12 @@
 //! (`--require-ml-dsa`) can refuse anything else: [`not_ml_dsa`] says why a
 //! chain does not qualify.
 
-use rustls::pki_types::CertificateDer;
+use std::sync::Arc;
+
+use rustls::client::WebPkiServerVerifier;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{DigitallySignedStruct, SignatureScheme};
 use x509_parser::prelude::{FromDer, X509Certificate};
 
 /// The ML-DSA algorithm identifiers (FIPS 204, and the IETF LAMPS profile
@@ -85,4 +90,121 @@ pub fn not_ml_dsa(chain: &[CertificateDer<'_>]) -> Option<String> {
         }
     }
     None
+}
+
+/// A certificate refused because it is not ML-DSA throughout, under the
+/// named setting. Its `Debug` is its message too: rustls shows this error
+/// with `{:?}`.
+pub struct Refused {
+    /// Whose certificate: "the machine's device certificate", "the relay's
+    /// certificate".
+    pub whose: &'static str,
+    /// The setting that refused it: `--require-ml-dsa`, `require_ml_dsa`.
+    pub setting: &'static str,
+    /// What is not ML-DSA ([`not_ml_dsa`]).
+    pub why: String,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} is refused under {}: {}",
+            self.whose, self.setting, self.why
+        )
+    }
+}
+
+impl std::fmt::Debug for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+impl Refused {
+    /// As a rustls certificate error.
+    pub fn into_rustls(self) -> rustls::Error {
+        rustls::Error::InvalidCertificate(rustls::CertificateError::Other(rustls::OtherError(
+            Arc::new(self),
+        )))
+    }
+}
+
+/// The usual WebPKI check of the relay's own certificate (against `roots`),
+/// and then [`not_ml_dsa`] on the chain it presented: with `setting` on, a
+/// machine (`require_ml_dsa` in its `relay` section) or a caller
+/// (`--require-ml-dsa`) also refuses a relay whose certificate is not
+/// ML-DSA throughout.
+pub fn ml_dsa_only_server_verifier(
+    roots: Arc<rustls::RootCertStore>,
+    provider: Arc<rustls::crypto::CryptoProvider>,
+    setting: &'static str,
+) -> Result<Arc<dyn ServerCertVerifier>, String> {
+    let inner = WebPkiServerVerifier::builder_with_provider(roots, provider)
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(Arc::new(MlDsaOnly { inner, setting }))
+}
+
+#[derive(Debug)]
+struct MlDsaOnly {
+    inner: Arc<WebPkiServerVerifier>,
+    setting: &'static str,
+}
+
+impl ServerCertVerifier for MlDsaOnly {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        // The usual check first: an invalid certificate says why it is
+        // invalid, not that it is classical.
+        let ok = self.inner.verify_server_cert(
+            end_entity,
+            intermediates,
+            server_name,
+            ocsp_response,
+            now,
+        )?;
+        let chain: Vec<CertificateDer<'_>> = std::iter::once(end_entity.clone())
+            .chain(intermediates.iter().cloned())
+            .collect();
+        match not_ml_dsa(&chain) {
+            None => Ok(ok),
+            Some(why) => Err(Refused {
+                whose: "the relay's certificate",
+                setting: self.setting,
+                why,
+            }
+            .into_rustls()),
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
 }

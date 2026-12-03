@@ -84,6 +84,10 @@ pub struct Relay {
     pub key: String,
     /// Roots that sign the relay's certificate (PEM). Empty: the OS trust store.
     pub ca: String,
+    /// Off by default. On, the relay's own certificate must be ML-DSA
+    /// throughout (its key and every signature up to the root), as the
+    /// relay's `require_ml_dsa` asks of device and caller certificates.
+    pub require_ml_dsa: bool,
 }
 
 /// Org mode (docs/relay.md): callers present signed papers from the
@@ -1003,6 +1007,9 @@ impl Decoder {
                                 "cert" => r.cert = self.string(v, &k).unwrap_or_default(),
                                 "key" => r.key = self.string(v, &k).unwrap_or_default(),
                                 "ca" => r.ca = self.string(v, &k).unwrap_or_default(),
+                                "require_ml_dsa" => {
+                                    r.require_ml_dsa = self.boolean(v, &k).unwrap_or_default()
+                                }
                                 _ => self.unknown(&k),
                             }
                         }

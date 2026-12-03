@@ -301,7 +301,10 @@ fn machine_of(relay: &Relay, peer: &Peer, route: &str) -> Result<String, Box<Res
         Some(Ok(m)) if !relay.chain_valid(&peer.chain) => {
             // Under require_ml_dsa, turned on by a reload since the
             // handshake, say so; otherwise it expired or was revoked.
-            let (reason, why) = match relay.not_ml_dsa(&peer.chain) {
+            // Only a chain that is otherwise valid gets the ML-DSA reason: a
+            // revoked or expired one says so first.
+            let classical = relay.kind(&peer.chain) == crate::tls::Kind::Classical;
+            let (reason, why) = match relay.not_ml_dsa(&peer.chain).filter(|_| classical) {
                 Some(why) => ("not_ml_dsa", why),
                 None => (
                     "certificate_invalid",
@@ -689,6 +692,7 @@ fn caller_of(relay: &Relay, peer: &Peer) -> Result<String, Box<Resp>> {
             "bad_caller_certificate",
             &relay
                 .not_ml_dsa(&peer.chain)
+                .filter(|_| relay.kind(&peer.chain) == crate::tls::Kind::Classical)
                 .unwrap_or_else(|| "the caller certificate is no longer valid".to_string()),
             Some(c),
         )),
@@ -847,6 +851,10 @@ async fn tunnel(relay: &Relay, peer: &Peer, mut req: Request<Incoming>, raw_mach
     if cut.is_cut() {
         return refuse(Refusal::Cut(cut.why()));
     }
+    // The caller certificate's key type, and whether require_ml_dsa would
+    // take it: callers are not listed anywhere else.
+    let caller_key_algorithm = peer.chain.first().and_then(actp_proto::pki::key_algorithm);
+    let caller_ml_dsa = actp_proto::pki::not_ml_dsa(&peer.chain).is_none();
     match &on_behalf_of {
         Some(who) => relay.audit().event(
             "session_open",
@@ -855,6 +863,8 @@ async fn tunnel(relay: &Relay, peer: &Peer, mut req: Request<Incoming>, raw_mach
                 ("machine", json!(machine)),
                 ("caller", json!(caller)),
                 ("caller_certificate", json!(opened_by.caller_certificate)),
+                ("caller_key_algorithm", json!(caller_key_algorithm)),
+                ("caller_ml_dsa", json!(caller_ml_dsa)),
                 ("on_behalf_of", json!(who)),
                 ("remote", json!(remote)),
             ],
@@ -866,6 +876,8 @@ async fn tunnel(relay: &Relay, peer: &Peer, mut req: Request<Incoming>, raw_mach
                 ("machine", json!(machine)),
                 ("caller", json!(caller)),
                 ("caller_certificate", json!(opened_by.caller_certificate)),
+                ("caller_key_algorithm", json!(caller_key_algorithm)),
+                ("caller_ml_dsa", json!(caller_ml_dsa)),
                 ("remote", json!(remote)),
             ],
         ),

@@ -226,6 +226,7 @@ async fn ml_dsa_65_keys_sign_the_handshakes_with_scheme_0x0905() {
         cert: device.0.to_string_lossy().into_owned(),
         key: device.1.to_string_lossy().into_owned(),
         ca: pki.dir.join("relay-ca.pem").to_string_lossy().into_owned(),
+        require_ml_dsa: false,
     })
     .unwrap();
     let (a, b) = tokio::io::duplex(64 * 1024);
@@ -341,8 +342,59 @@ async fn a_mixed_fleet_works_until_require_ml_dsa_refuses_the_classical_part() {
         assert!(r.get("result").is_some(), "{caller:?} to {machine}: {r}");
     }
 
+    // Before turning it on, the operator sees what is still classical: each
+    // machine's key type, a count, and the callers in the audit.
+    let (status, list) = request(&pki, env.port, "GET", "/relay/v1/machines", ADMIN, None).await;
+    assert_eq!(status, 200, "{list}");
+    let machine = |name: &str| {
+        list["machines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["machine"] == name)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(machine("laptop-pq")["key_algorithm"], "ML-DSA-65");
+    assert_eq!(machine("laptop-pq")["ml_dsa"], true);
+    assert_eq!(machine("laptop-p256")["key_algorithm"], "ECDSA");
+    assert_eq!(machine("laptop-p256")["ml_dsa"], false);
+    // Pinned by a request, never online: not known yet.
+    assert_eq!(machine("laptop-ed")["ml_dsa"], Value::Null);
+    assert_eq!(
+        list["certificates"],
+        json!({"ml_dsa": 1, "classical": 1, "unknown": 4}),
+        "{list}"
+    );
+    assert!(
+        env.audit_has("machine_online", |e| e["machine"] == "laptop-p256"
+            && e["key_algorithm"] == "ECDSA"
+            && e["ml_dsa"] == false)
+    );
+    assert!(env.audit_has("session_open", |e| e["caller"] == "it-old"
+        && e["caller_key_algorithm"] == "ECDSA"
+        && e["caller_ml_dsa"] == false));
+    assert!(env.audit_has("session_open", |e| e["caller"] == CALLER
+        && e["caller_key_algorithm"] == "ML-DSA-65"
+        && e["caller_ml_dsa"] == true));
+
+    // A classical caller's session, open across the switch.
+    let route = pki.route_as(&old_caller, "laptop-pq");
+    let mut held = Caller::start_with(&pki, env.port, "laptop-pq", |o| o.relay = Some(route));
+    let r = held
+        .call(1, "initialize", json!({"protocolVersion": 1}))
+        .await;
+    assert!(r.get("result").is_some(), "{r}");
+
     // Every device has rotated, says the operator: require ML-DSA.
     reload(&env, &pki, "require_ml_dsa: true\n");
+    eventually("the classical caller's session is cut", || {
+        env.audit_has("session_closed", |e| {
+            e["caller"] == "it-old" && e["reason"] == "caller_not_ml_dsa"
+        })
+    })
+    .await;
+    drop(held);
     eventually("the classical machine is cut off", || {
         env.relay
             .machines()
@@ -565,6 +617,7 @@ async fn a_running_machine_rotates_itself_from_ecdsa_to_ml_dsa() {
         cert: cert.0.to_string_lossy().into_owned(),
         key: cert.1.to_string_lossy().into_owned(),
         ca: pki.dir.join("relay-ca.pem").to_string_lossy().into_owned(),
+        require_ml_dsa: false,
     };
     let mut laptop = start_laptop_full(&pki, "laptop-a", env.port, cert.clone(), "", None, |o| {
         o.continuity = Some(files.clone());
@@ -737,4 +790,202 @@ async fn ml_dsa_certificates_made_with_openssl_work_end_to_end() {
     let r = c.call(1, "initialize", json!({"protocolVersion": 1})).await;
     assert!(r.get("result").is_some(), "{r}");
     drop(laptop);
+}
+
+// ---- the relay's own certificate ----
+
+/// Replaces the relay's own certificate with one for `key`, under the relay
+/// CA (ML-DSA-65, as every test CA).
+fn relay_cert(pki: &Pki, key: KeyPair) {
+    let mut p =
+        CertificateParams::new(vec!["localhost".to_string(), "127.0.0.1".to_string()]).unwrap();
+    p.distinguished_name.push(DnType::CommonName, "relay");
+    p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    let cert = p.signed_by(&key, &pki.relay_ca).unwrap();
+    std::fs::write(pki.dir.join("relay.pem"), cert.pem()).unwrap();
+    std::fs::write(pki.dir.join("relay.key"), key.serialize_pem()).unwrap();
+}
+
+async fn connect(port: u16, tls: Arc<rustls::ClientConfig>) -> Result<(), String> {
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    tokio_rustls::TlsConnector::from(tls)
+        .connect(ServerName::try_from("localhost").unwrap(), tcp)
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn machines_and_callers_that_require_ml_dsa_check_the_relays_certificate_too() {
+    let dir = scratch("mldsa-relay-cert");
+    let pki = Pki::new(&dir);
+    let device = pki.device("laptop-a", None);
+    let caller = pki.caller(CALLER, None);
+    let machine_tls = |require| {
+        actp_server::relay::client_tls(&actp_server::config::Relay {
+            url: String::new(),
+            cert: device.0.to_string_lossy().into_owned(),
+            key: device.1.to_string_lossy().into_owned(),
+            ca: pki.dir.join("relay-ca.pem").to_string_lossy().into_owned(),
+            require_ml_dsa: require,
+        })
+        .unwrap()
+    };
+    let caller_tls = |require| {
+        actp_client::RelayRoute::from_files_with(
+            "laptop-a",
+            &caller.0,
+            &caller.1,
+            Some(&pki.dir.join("relay-ca.pem")),
+            &pki.dir.join("device-ca.pem"),
+            &[],
+            actp_proto::e2e::MachineName::Cn,
+            require,
+        )
+        .unwrap()
+        .relay_tls
+    };
+
+    // A relay on a classical (ECDSA) certificate under the ML-DSA root.
+    relay_cert(
+        &pki,
+        KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap(),
+    );
+    let env = start_relay(&pki, &dir).await;
+    connect(env.port, machine_tls(false)).await.unwrap();
+    connect(env.port, caller_tls(false)).await.unwrap();
+    let e = connect(env.port, machine_tls(true)).await.unwrap_err();
+    assert!(
+        e.contains("the relay's certificate is refused under require_ml_dsa")
+            && e.contains("key is ECDSA"),
+        "{e}"
+    );
+    let e = connect(env.port, caller_tls(true)).await.unwrap_err();
+    assert!(
+        e.contains("the relay's certificate is refused under --require-ml-dsa"),
+        "{e}"
+    );
+    drop(env);
+
+    // An ML-DSA-65 relay certificate: taken either way.
+    relay_cert(&pki, new_key());
+    let env = start_relay(&pki, &dir).await;
+    for require in [false, true] {
+        connect(env.port, machine_tls(require)).await.unwrap();
+        connect(env.port, caller_tls(require)).await.unwrap();
+    }
+    // The usual check still comes first: an unknown root says so.
+    let other = scratch("mldsa-relay-cert-other");
+    let stranger = Pki::new(&other);
+    let route = actp_client::RelayRoute::from_files_with(
+        "laptop-a",
+        &caller.0,
+        &caller.1,
+        Some(&stranger.dir.join("relay-ca.pem")),
+        &pki.dir.join("device-ca.pem"),
+        &[],
+        actp_proto::e2e::MachineName::Cn,
+        true,
+    )
+    .unwrap();
+    let e = connect(env.port, route.relay_tls).await.unwrap_err();
+    assert!(
+        e.contains("invalid peer certificate") && !e.contains("require"),
+        "{e}"
+    );
+}
+
+// ---- which reason comes first ----
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_revoked_classical_certificate_is_refused_as_revoked() {
+    let dir = scratch("mldsa-revoked");
+    let pki = Pki::new(&dir);
+    let old_devices = classical_ca(&pki, "classical device CA", "device-ca.pem");
+    let mut p = CertificateParams::new(Vec::<String>::new()).unwrap();
+    p.distinguished_name.push(DnType::CommonName, "laptop-old");
+    p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+    p.serial_number = Some(rcgen::SerialNumber::from(77u64));
+    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+    let cert = p.signed_by(&key, &old_devices).unwrap();
+    let old = (
+        pki.dir.join("laptop-old.pem"),
+        pki.dir.join("laptop-old.key"),
+    );
+    std::fs::write(&old.0, cert.pem()).unwrap();
+    std::fs::write(&old.1, key.serialize_pem()).unwrap();
+    // Every device CA publishes a list; nothing is revoked yet.
+    let crls = |revoked: &[u64]| {
+        format!(
+            "device_crls: [{}, {}]\n",
+            yaml_path(&pki.crl("pq.crl", &[], false)),
+            yaml_path(&pki.crl_by(&old_devices, "old.crl", revoked, false)),
+        )
+    };
+    let env = start_relay_with(&pki, &dir, &crls(&[])).await;
+
+    // One connection, open before and after the reload.
+    let tls = device_tls(&pki, env.port, &old).await;
+    let (mut sender, conn) =
+        hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(tls))
+            .await
+            .unwrap();
+    tokio::spawn(conn);
+    let mut ask = async || {
+        let req = http::Request::get(MACHINE_ROUTE)
+            .header("host", "localhost")
+            .body(http_body_util::Empty::<bytes::Bytes>::new())
+            .unwrap();
+        let resp = sender.send_request(req).await.unwrap();
+        let status = resp.status().as_u16();
+        use http_body_util::BodyExt;
+        let body: Value =
+            serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes())
+                .unwrap_or(Value::Null);
+        (status, body)
+    };
+    assert_eq!(ask().await.0, 404, "accepted first");
+
+    // Revoked and classical at once: the revocation is the reason given.
+    reload(
+        &env,
+        &pki,
+        &format!("{}require_ml_dsa: true\n", crls(&[77])),
+    );
+    let (status, body) = ask().await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(
+        body["message"], "the device certificate is no longer valid",
+        "{body}"
+    );
+    // A new connection is refused in the handshake, for the revocation.
+    let tls = device_tls(&pki, env.port, &old).await;
+    let refused = async {
+        let (mut sender, conn) =
+            hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(tls)).await?;
+        tokio::spawn(conn);
+        let req = http::Request::get(MACHINE_ROUTE)
+            .header("host", "localhost")
+            .body(http_body_util::Empty::<bytes::Bytes>::new())
+            .unwrap();
+        sender.send_request(req).await.map(|_| ())
+    }
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{refused:?}").contains("CertificateRevoked"),
+        "{refused:?}"
+    );
+    // Not revoked, only classical: the setting is the reason.
+    reload(&env, &pki, &format!("{}require_ml_dsa: true\n", crls(&[])));
+    let (_, body) = get_as(&pki, env.port, &old, MACHINE_ROUTE).await;
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("require_ml_dsa"),
+        "{body}"
+    );
 }

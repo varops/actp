@@ -401,6 +401,7 @@ async fn dial_as(
         cert: cert.0.to_string_lossy().into_owned(),
         key: cert.1.to_string_lossy().into_owned(),
         ca: pki.dir.join("relay-ca.pem").to_string_lossy().into_owned(),
+        require_ml_dsa: false,
     })
     .unwrap();
     let mut req = format!("wss://127.0.0.1:{port}{path}")
@@ -501,6 +502,7 @@ async fn only_the_machine_asked_can_take_a_stream() {
         cert: a.0.to_string_lossy().into_owned(),
         key: a.1.to_string_lossy().into_owned(),
         ca: String::new(),
+        require_ml_dsa: false,
     })
     .unwrap();
     let mut io = tokio_rustls::TlsAcceptor::from(e2e)
