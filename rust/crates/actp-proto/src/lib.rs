@@ -11,6 +11,7 @@ pub mod frame;
 pub mod gojson;
 pub mod jsonrpc;
 pub mod relay;
+pub mod tls;
 pub mod wsio;
 
 pub use conn::{FrameConn, Incoming, Outgoing};

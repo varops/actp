@@ -219,14 +219,12 @@ pub fn tls_config_from_pem(cert: &str, key: &str) -> io::Result<Arc<rustls::Serv
         .collect::<Result<_, _>>()
         .map_err(io::Error::other)?;
     let key = PrivateKeyDer::from_pem_file(key).map_err(io::Error::other)?;
-    let cfg = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(io::Error::other)?
-    .with_no_client_auth()
-    .with_single_cert(certs, key)
-    .map_err(io::Error::other)?;
+    let cfg = rustls::ServerConfig::builder_with_provider(actp_proto::tls::provider())
+        .with_safe_default_protocol_versions()
+        .map_err(io::Error::other)?
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .map_err(io::Error::other)?;
     Ok(Arc::new(cfg))
 }
 
