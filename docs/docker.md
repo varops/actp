@@ -66,7 +66,7 @@ Everything that should last lives in the `/data` volume: the config, client toke
 | `ACTP_LISTEN` | `0.0.0.0:7860` | The server's address inside the container. |
 | `ACTP_DASHBOARD` | `0.0.0.0:7861` | The dashboard's address, or `off`. |
 | `ACTP_TERMINAL` | `on` | `off` removes the terminal from the dashboard. |
-| `ACROPOLIS_TLS_KEX` | unset (`prefer-pq` in the Go server) | Key exchange for every TLS connection actp makes or accepts: `pq-only` (X25519MLKEM768 over TLS 1.3 only) or `prefer-pq` (post-quantum first, classical fallback). Any other value refuses to start. With `pq-only`, keep `tlsmlkem=0` out of `GODEBUG`, and `cloudflared` runs with `--post-quantum`. |
+| `ACROPOLIS_TLS_KEX` | unset (= `pq-only`) | Key exchange for every TLS connection actp makes or accepts. Unset or `pq-only`: X25519MLKEM768 over TLS 1.3 only, and `cloudflared` runs with `--post-quantum`. `prefer-pq`: post-quantum first, classical fallback, for networks that block it. Any other value refuses to start. Keep `tlsmlkem=0` out of `GODEBUG`. |
 | `PUID`, `PGID` | `1000` | The user and group actp and the agents run as. Set them to the owner of your mounted folders. `PUID=0` runs as root. |
 
 Agents get every other variable as it is, so API keys such as `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` or `FACTORY_API_KEY` just work. They do not get the `ACTP_*` variables.

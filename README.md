@@ -13,7 +13,7 @@ ACTP lets any [ACP](https://agentclientprotocol.com) client – an app, a bot, a
    actp bridge  ════ HTTPS / WebSocket, token ════►  Droid · Claude Code · Codex · Pi …
 ```
 
-> **v0.1.0** – the first release. It works end to end, including through a Cloudflare tunnel, and has been tried with real agents. Builds are not signed yet. See [what is done and what is not](docs/design.md#12-implementation-status).
+> **v0.1.0** – the first release. It works end to end, including through a Cloudflare tunnel, and has been tried with real agents. Builds carry signed build provenance (verify with `gh attestation verify`), but no Apple or Windows code signature yet. See [what is done and what is not](docs/design.md#12-implementation-status).
 
 ## Why
 
@@ -47,9 +47,15 @@ Download a build from the [releases page](https://github.com/varops/actp/release
 | `actp-desktop_<version>_<os>_<arch>` | Linux and Windows builds with the tray icon. |
 | `actp_<version>_<os>_<arch>` | The command line only, for servers and scripts. |
 
-macOS builds are not signed yet. The first time, right-click `actp.app` and choose **Open**.
+Check where a download came from before you run it:
 
-Or build from source with Go 1.26+:
+```bash
+gh attestation verify actp_<version>_<os>_<arch>.tar.gz --repo varops/actp
+```
+
+The Docker image has the same check: `gh attestation verify oci://ghcr.io/varops/actp:<version> --repo varops/actp`. macOS builds are not signed by Apple yet. The first time, right-click `actp.app` and choose **Open**.
+
+Or build from source with Go 1.27+:
 
 ```bash
 go install github.com/varops/actp/cmd/actp@latest
@@ -178,7 +184,7 @@ If `cloudflared` is missing, the dashboard offers to install it, or run `actp tu
 
 ## Relay mode (Rust only)
 
-For fleets of laptops, the Rust build can run without listening at all: each machine connects out to one relay over WSS on port 443, logging in with the organization's device certificate, and callers reach it through the relay with a caller certificate. Caller and machine talk over TLS end to end, checked against the machine's device certificate, so the relay can neither read nor change a session. The relay (`actp-relay`) routes, knows who is online, holds an org-wide stop and keeps its half of the audit; the machine still checks every caller itself. In org mode, callers present signed papers from the organization's identity service instead of actp tokens, checked on the machine through a pluggable verifier. Device, caller and CA certificates may be ML-DSA (post-quantum signatures, ML-DSA-65 recommended for new ones) or Ed25519, ECDSA or RSA, side by side while a fleet rotates; `require_ml_dsa` at the relay refuses the classical ones once it has. The Go build has neither. See [`docs/relay.md`](docs/relay.md).
+For fleets of laptops, the Rust build can run without listening at all: each machine connects out to one relay over WSS on port 443, logging in with the organization's device certificate, and callers reach it through the relay with a caller certificate. Caller and machine talk over TLS end to end, checked against the machine's device certificate, so the relay can neither read nor change a session. The relay (`actp-relay`) routes, knows who is online, holds an org-wide stop and keeps its half of the audit; the machine still checks every caller itself. In org mode, callers present signed papers from the organization's identity service instead of actp tokens, checked on the machine through a pluggable verifier. Device, caller, CA and relay certificates must be ML-DSA (post-quantum signatures, ML-DSA-65 recommended) by default. While a fleet rotates, `require_ml_dsa: false` at the relay (and `--allow-classical` on callers) also takes ECDSA P-384 and RSA of 3072 bits or more, never weaker keys. The Go build has neither mode. See [`docs/relay.md`](docs/relay.md).
 
 ## Troubleshooting
 
@@ -188,7 +194,7 @@ For fleets of laptops, the Rust build can run without listening at all: each mac
 | Tunnel "not reachable yet" | Wait a minute. If it lasts, see `~/.actp/logs/cloudflared.log`. |
 | "no such host" after a while | Your computer cached "not found": `sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder` on macOS. |
 | An agent shows `auth_required` | Log that agent in on the server machine (for example `claude /login`). |
-| An error naming `ACROPOLIS_TLS_KEX` | The other side, or TLS inspection on your network, has no post-quantum key exchange. Unset `ACROPOLIS_TLS_KEX`, or set it to `prefer-pq`, on this side (see Security). In relay mode, `actp tls-check` shows what the relay negotiates. |
+| An error naming `ACROPOLIS_TLS_KEX` | The other side, or TLS inspection on your network, has no post-quantum key exchange. Set `ACROPOLIS_TLS_KEX=prefer-pq` on this side to allow a classical fallback (see Security). In relay mode, `actp tls-check` shows what the relay negotiates. |
 | Something else | `~/.actp/logs/actp.log` (the app) and `actp doctor`. |
 
 A quick check that a server answers:
@@ -206,7 +212,7 @@ It should print `{"ok":true}`.
 - Tokens are stored as hashes on the server and in the OS keychain on clients. They never go on a command line.
 - On a desktop, the dashboard only listens on `127.0.0.1` and only opens through a one-time link. In Docker it asks for a password instead.
 - The dashboard terminal is a shell on the agent machine. It is off on desktops unless you set `dashboard: {terminal: true}` in the config.
-- **Post-quantum key exchange.** Every TLS connection actp opens or accepts offers the hybrid X25519MLKEM768 first, so traffic recorded today cannot be decrypted later with a quantum computer. This covers actp's own TLS: with a Cloudflare tunnel, TLS ends at Cloudflare's edge, and under `pq-only` actp starts `cloudflared` with `--post-quantum`, so the tunnel to the edge refuses classical key exchange too. Certificates (authentication) are still classical in the Go build. `ACROPOLIS_TLS_KEX` decides what else is allowed. Unset, connections with actp at both ends (in the Rust build's relay mode: machines and callers to the relay, and the end-to-end TLS between them) use X25519MLKEM768 only, over TLS 1.3 only; everything that may face someone else's software (a server's own HTTPS with `tls_cert`, health checks and curl, a TLS proxy in front of a server, the bridge's and `actp agents`' server URLs, the relay's listener and its issuer) also takes the classical key exchanges, so nothing is stranded. `ACROPOLIS_TLS_KEX=pq-only` makes every hop post-quantum only; `prefer-pq` lets every hop fall back. Any other value refuses to start. Under `pq-only`, a plain `http://` server URL to a host that is not loopback (a saved remote, `actp <agent>@http://…`, `actp agents`) is refused too, naming the setting and the URL, since it has no key exchange at all; otherwise it is allowed with a warning. Loopback (`localhost`, 127.0.0.0/8, ::1) is always allowed. A redirect from `https://` to `http://` is never followed. See [`docs/relay.md`](docs/relay.md), "Key exchange". The cloudflared download from GitHub keeps Go's defaults (X25519MLKEM768 first, classical fallback): it is not an actp connection, and the SHA-256 built into actp is what protects it.
+- **Post-quantum by default.** Every TLS connection actp opens or accepts uses the hybrid X25519MLKEM768 key exchange only, over TLS 1.3 only, so traffic recorded today cannot be decrypted later with a quantum computer. A peer without ML-KEM (an old curl, a load balancer, TLS inspection on a corporate network) fails the handshake with an error naming `ACROPOLIS_TLS_KEX`. Set `ACROPOLIS_TLS_KEX=prefer-pq` on that side to allow a classical fallback; any other value refuses to start. A plain `http://` server URL to a host that is not loopback (`localhost`, 127.0.0.0/8, ::1) is refused, since it has no key exchange at all, unless `prefer-pq` is set. A redirect from `https://` to `http://` is never followed. With a Cloudflare tunnel, TLS ends at Cloudflare's edge, and actp starts `cloudflared` with `--post-quantum`, so the tunnel refuses classical key exchange too. Certificates in the Go build are still classical; relay mode (Rust) requires ML-DSA. The cloudflared download from GitHub keeps Go's defaults (X25519MLKEM768 first): it is not an actp connection, and the SHA-256 built into actp protects it. See [`docs/post-quantum.md`](docs/post-quantum.md).
 
 ## Commands
 

@@ -47,14 +47,14 @@ func TestParse(t *testing.T) {
 	}
 }
 
-func TestUnsetIsPreferPQAndGODEBUGIsChecked(t *testing.T) {
+func TestUnsetIsPQOnlyAndGODEBUGIsChecked(t *testing.T) {
 	for _, c := range []struct {
 		set, godebug string
 		want         Policy
 		bad          bool
 	}{
-		{"", "", PreferPQ, false},
-		{"", "tlsmlkem=0", PreferPQ, false},
+		{"", "", PQOnly, false},
+		{"", "tlsmlkem=0", "", true},
 		{"prefer-pq", "tlsmlkem=0", PreferPQ, false},
 		{"pq-only", "", PQOnly, false},
 		{"pq-only", "tlsmlkem=1", PQOnly, false},
@@ -66,24 +66,24 @@ func TestUnsetIsPreferPQAndGODEBUGIsChecked(t *testing.T) {
 		if got != c.want || (err != nil) != c.bad {
 			t.Errorf("effective(%q, %q) = %q, %v", c.set, c.godebug, got, err)
 		}
-		if err != nil && c.set == "pq-only" && (!strings.Contains(err.Error(), "GODEBUG=tlsmlkem=0") || !strings.Contains(err.Error(), Setting)) {
+		if err != nil && c.set != "bogus" && (!strings.Contains(err.Error(), "GODEBUG=tlsmlkem=0") || !strings.Contains(err.Error(), Setting)) {
 			t.Errorf("GODEBUG refusal: %v", err)
 		}
 	}
 }
 
-func TestDefaultIsPreferPQ(t *testing.T) {
+func TestDefaultIsPQOnly(t *testing.T) {
 	if _, set := os.LookupEnv(Setting); set {
 		t.Skip(Setting + " is set")
 	}
-	if p, err := Current(); p != PreferPQ || err != nil {
+	if p, err := Current(); p != PQOnly || err != nil {
 		t.Fatalf("Current() = %q, %v", p, err)
 	}
-	if c := Transport().TLSClientConfig; c != nil && (c.CurvePreferences != nil || c.MinVersion != 0) {
+	if c := Transport().TLSClientConfig; !slices.Equal(c.CurvePreferences, []tls.CurveID{tls.X25519MLKEM768}) || c.MinVersion != tls.VersionTLS13 {
 		t.Fatalf("Transport() TLS config = %+v", c)
 	}
-	if ServerConfig(nil) != nil {
-		t.Fatal("ServerConfig(nil) is set while the setting is unset")
+	if c := ServerConfig(nil); c == nil || c.MinVersion != tls.VersionTLS13 {
+		t.Fatal("ServerConfig(nil) is not pq-only while the setting is unset")
 	}
 }
 
