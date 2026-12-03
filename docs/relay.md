@@ -448,7 +448,7 @@ What a caller asked of a machine (which agent, which link) is inside the encrypt
 | Value | Key exchange | TLS versions |
 | --- | --- | --- |
 | `pq-only` | X25519MLKEM768 only | 1.3 only |
-| `prefer-pq` | X25519MLKEM768 first, then X25519, P-256, P-384 | 1.3, and 1.2 where the hop allows it (the issuer, a server's own HTTPS; the relay and end-to-end TLS are 1.3 only anyway) |
+| `prefer-pq` | X25519MLKEM768 first, then X25519, P-256, P-384 (the Go build also offers SecP256r1MLKEM768, SecP384r1MLKEM1024 and P-521) | 1.3, and 1.2 where the hop allows it (the issuer, a server's own HTTPS; the relay and end-to-end TLS are 1.3 only anyway) |
 
 Set, the value applies to every hop. Unset (or empty), each hop gets the default that fits who may be at the other end:
 
@@ -456,7 +456,7 @@ Set, the value applies to every hop. Unset (or empty), each hop gets the default
 | --- | --- | --- |
 | A machine's or caller's WSS to the relay (sessions, the management API, key continuity) | `pq-only` | ACTP at both ends: the relay terminates TLS itself, so nobody else's proxy can sit in between |
 | The end-to-end TLS between a caller and a machine | `pq-only` | ACTP at both ends |
-| The relay's own listener | `prefer-pq` | admins reach it with curl (`/relay/v1/machines`, the audit, `/relay/v1/stop`), and a distribution's curl may have no ML-KEM; machines and callers still get X25519MLKEM768, because they offer it |
+| The relay's own listener | `prefer-pq` | admins reach it with curl (`/relay/v1/machines`, the audit, `/relay/v1/stop`), and a distribution's curl may have no ML-KEM. A session with a device or caller certificate is an ACTP hop all the same: over any other key exchange than X25519MLKEM768 its routes answer 403 (`bad_device_certificate`, `bad_caller_certificate`) and say why, unless the relay has `ACROPOLIS_TLS_KEX=prefer-pq` |
 | A server's own HTTPS (`tls_cert`) | `prefer-pq` | health checks, curl, a customer's TLS proxy in front of it |
 | A bridge's direct server URL, `actp agents`, the dashboard's remotes (Go and Rust) | `prefer-pq` | the server may sit behind someone else's proxy or load balancer |
 | The relay's issuer | `prefer-pq` | the org's identity service, often behind a cloud load balancer |

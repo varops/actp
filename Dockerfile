@@ -2,7 +2,7 @@
 # actp with no agents inside: install them from the dashboard or with ACTP_AGENTS.
 # See docs/docker.md.
 
-FROM --platform=$BUILDPLATFORM golang:1.27-bookworm AS build
+FROM --platform=$BUILDPLATFORM golang:1.27-trixie AS build
 ARG TARGETOS TARGETARCH VERSION=dev
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -11,7 +11,7 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/actp ./cmd/actp
 
-FROM node:26-bookworm-slim
+FROM node:26-trixie-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl git gosu less openssh-client procps ripgrep tini \
  && rm -rf /var/lib/apt/lists/*

@@ -914,26 +914,40 @@ pub async fn device_tls(
     port: u16,
     cert: &(PathBuf, PathBuf),
 ) -> tokio_rustls::client::TlsStream<TcpStream> {
+    device_tls_with(
+        pki,
+        port,
+        cert,
+        actp_proto::tls::provider(actp_proto::tls::Hop::Actp),
+    )
+    .await
+}
+
+/// [`device_tls`] with the key exchange of `provider`.
+pub async fn device_tls_with(
+    pki: &Pki,
+    port: u16,
+    cert: &(PathBuf, PathBuf),
+    provider: Arc<rustls::crypto::CryptoProvider>,
+) -> tokio_rustls::client::TlsStream<TcpStream> {
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
     let mut roots = rustls::RootCertStore::empty();
     for c in CertificateDer::pem_file_iter(pki.dir.join("relay-ca.pem")).unwrap() {
         roots.add(c.unwrap()).unwrap();
     }
-    let tls = rustls::ClientConfig::builder_with_provider(actp_proto::tls::provider(
-        actp_proto::tls::Hop::Actp,
-    ))
-    .with_protocol_versions(&[&rustls::version::TLS13])
-    .unwrap()
-    .with_root_certificates(roots)
-    .with_client_auth_cert(
-        CertificateDer::pem_file_iter(&cert.0)
-            .unwrap()
-            .map(|c| c.unwrap())
-            .collect(),
-        PrivateKeyDer::from_pem_file(&cert.1).unwrap(),
-    )
-    .unwrap();
+    let tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_client_auth_cert(
+            CertificateDer::pem_file_iter(&cert.0)
+                .unwrap()
+                .map(|c| c.unwrap())
+                .collect(),
+            PrivateKeyDer::from_pem_file(&cert.1).unwrap(),
+        )
+        .unwrap();
     let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     tokio_rustls::TlsConnector::from(Arc::new(tls))
         .connect("localhost".try_into().unwrap(), tcp)
@@ -945,7 +959,14 @@ pub async fn device_tls(
 /// configured, a machine it accepts gets 404 `not_found` from the issuer
 /// route: the machine check comes first.
 pub async fn as_machine(pki: &Pki, port: u16, cert: &(PathBuf, PathBuf)) -> (u16, String) {
-    let tls = device_tls(pki, port, cert).await;
+    machine_answer(device_tls(pki, port, cert).await).await.0
+}
+
+/// The relay's answer on the machine route over `tls`: status and error
+/// code, and the message.
+pub async fn machine_answer(
+    tls: tokio_rustls::client::TlsStream<TcpStream>,
+) -> ((u16, String), String) {
     let (mut sender, conn) =
         hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(tls))
             .await
@@ -960,7 +981,10 @@ pub async fn as_machine(pki: &Pki, port: u16, cert: &(PathBuf, PathBuf)) -> (u16
     use http_body_util::BodyExt;
     let body: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes())
         .unwrap_or(Value::Null);
-    (status, body["error"].as_str().unwrap_or("").to_string())
+    (
+        (status, body["error"].as_str().unwrap_or("").to_string()),
+        body["message"].as_str().unwrap_or("").to_string(),
+    )
 }
 
 pub const ACCEPTED: (u16, &str) = (404, "not_found");

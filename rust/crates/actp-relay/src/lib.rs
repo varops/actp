@@ -716,6 +716,18 @@ impl Relay {
                     }
                     _ => (None, None),
                 };
+                // Machines and callers are ACTP hops even on the edge
+                // listener: their sessions must use the ACTP hop's key
+                // exchange, though admin curl here may fall back.
+                let (machine, caller) = match pq_refusal(tls.get_ref().1) {
+                    Some(why)
+                        if matches!((&machine, &caller), (Some(Ok(_)), _) | (_, Some(Ok(_)))) =>
+                    {
+                        tracing::warn!(%remote, "{why}");
+                        (machine.map(|_| Err(why.clone())), caller.map(|_| Err(why)))
+                    }
+                    _ => (machine, caller),
+                };
                 // A machine that proved itself, with the key its name is
                 // pinned to, does not count against the limits meant for
                 // anyone on the network, but against its own. Everyone
@@ -1928,4 +1940,52 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
         diff |= x ^ y;
     }
     diff == 0
+}
+
+/// Why a session's key exchange is too weak for a machine or caller, under
+/// the ACTP hop's policy (`pq-only` unless `ACROPOLIS_TLS_KEX=prefer-pq`).
+fn pq_refusal(conn: &rustls::ServerConnection) -> Option<String> {
+    let policy = actp_proto::tls::policy(actp_proto::tls::Hop::Actp).ok()?;
+    pq_refusal_for(
+        policy,
+        conn.negotiated_key_exchange_group().map(|g| g.name()),
+    )
+}
+
+fn pq_refusal_for(
+    policy: actp_proto::tls::KexPolicy,
+    group: Option<rustls::NamedGroup>,
+) -> Option<String> {
+    if policy != actp_proto::tls::KexPolicy::PqOnly
+        || group == Some(rustls::NamedGroup::X25519MLKEM768)
+    {
+        return None;
+    }
+    let got = group.map_or_else(|| "none".to_string(), |g| format!("{g:?}"));
+    Some(format!(
+        "machines and callers must use X25519MLKEM768 key exchange, not {got}: update the client, or set {}=prefer-pq at the relay",
+        actp_proto::tls::SETTING
+    ))
+}
+
+#[cfg(test)]
+mod pq_refusal_tests {
+    use super::pq_refusal_for;
+    use actp_proto::tls::KexPolicy::{PqOnly, PreferPq};
+    use rustls::NamedGroup;
+
+    #[test]
+    fn only_pq_only_refuses_and_only_classical_groups() {
+        assert_eq!(
+            pq_refusal_for(PqOnly, Some(NamedGroup::X25519MLKEM768)),
+            None
+        );
+        assert_eq!(pq_refusal_for(PreferPq, Some(NamedGroup::X25519)), None);
+        let why = pq_refusal_for(PqOnly, Some(NamedGroup::X25519)).unwrap();
+        assert!(
+            why.contains("not X25519") && why.contains("ACROPOLIS_TLS_KEX=prefer-pq"),
+            "{why}"
+        );
+        assert!(pq_refusal_for(PqOnly, None).unwrap().contains("not none"));
+    }
 }

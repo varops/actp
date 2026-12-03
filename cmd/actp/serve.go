@@ -177,6 +177,7 @@ func (h *host) startServer() (bool, error) {
 			checkCtx, stopCheck := context.WithCancel(h.ctx)
 			tun, err := tunnel.Start(h.ctx, tunnel.Options{
 				Mode: mode, Target: "http://" + localTarget(sc.Listen), Token: token, Logger: h.log, Output: out,
+				PostQuantum: pqOnly(),
 				OnURL: func(u string) {
 					srv.SetPublicURL(u)
 					h.log.Info("clients can connect with: actp <agent>@" + u)
@@ -517,4 +518,10 @@ func isLoopback(host string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+// pqOnly reports whether ACROPOLIS_TLS_KEX is pq-only (main refuses bad values first).
+func pqOnly() bool {
+	p, _ := tlspolicy.Current()
+	return p == tlspolicy.PQOnly
 }
