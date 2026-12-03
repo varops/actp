@@ -105,6 +105,32 @@ impl RelayRoute {
         device_crls: &[std::path::PathBuf],
         which: actp_proto::e2e::MachineName,
     ) -> Result<RelayRoute, String> {
+        Self::from_files_with(
+            machine,
+            caller_cert,
+            caller_key,
+            relay_ca,
+            device_ca,
+            device_crls,
+            which,
+            false,
+        )
+    }
+
+    /// [`RelayRoute::from_files`], and with `require_ml_dsa` a machine
+    /// certificate ([`actp_proto::e2e::client_config_with`]) or a relay
+    /// certificate that is not ML-DSA throughout is refused.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_files_with(
+        machine: &str,
+        caller_cert: &std::path::Path,
+        caller_key: &std::path::Path,
+        relay_ca: Option<&std::path::Path>,
+        device_ca: &std::path::Path,
+        device_crls: &[std::path::PathBuf],
+        which: actp_proto::e2e::MachineName,
+        require_ml_dsa: bool,
+    ) -> Result<RelayRoute, String> {
         use rustls::pki_types::pem::PemObject;
         use rustls::pki_types::{CertificateDer, CertificateRevocationListDer, PrivateKeyDer};
         let certs = |p: &std::path::Path| -> Result<Vec<CertificateDer<'static>>, String> {
@@ -132,14 +158,26 @@ impl RelayRoute {
             }
         }
         // TLS 1.3 only: the caller certificate is not sent in the clear.
-        let relay_tls = rustls::ClientConfig::builder_with_provider(actp_proto::tls::provider(
-            actp_proto::tls::Hop::Actp,
-        ))
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(|e| e.to_string())?
-        .with_root_certificates(roots)
-        .with_client_auth_cert(certs(caller_cert)?, key)
-        .map_err(|e| format!("{}: {e}", caller_cert.display()))?;
+        let provider = actp_proto::tls::provider(actp_proto::tls::Hop::Actp);
+        let builder = rustls::ClientConfig::builder_with_provider(provider.clone())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(|e| e.to_string())?;
+        // With require_ml_dsa, the relay's own certificate must be ML-DSA
+        // throughout too, not only the machine's.
+        let builder = if require_ml_dsa {
+            builder.dangerous().with_custom_certificate_verifier(
+                actp_proto::pki::ml_dsa_only_server_verifier(
+                    Arc::new(roots),
+                    provider,
+                    "--require-ml-dsa",
+                )?,
+            )
+        } else {
+            builder.with_root_certificates(roots)
+        };
+        let relay_tls = builder
+            .with_client_auth_cert(certs(caller_cert)?, key)
+            .map_err(|e| format!("{}: {e}", caller_cert.display()))?;
         let (machine_name, device_ca, device_crls) = (
             machine.to_string(),
             device_ca.to_path_buf(),
@@ -157,7 +195,13 @@ impl RelayRoute {
                     crls.push(CertificateRevocationListDer::from(bytes));
                 }
             }
-            actp_proto::e2e::client_config(&certs(&device_ca)?, &crls, which, &machine_name)
+            actp_proto::e2e::client_config_with(
+                &certs(&device_ca)?,
+                &crls,
+                which,
+                &machine_name,
+                require_ml_dsa,
+            )
         });
         Ok(RelayRoute {
             machine: machine.to_string(),

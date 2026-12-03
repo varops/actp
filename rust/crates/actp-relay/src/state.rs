@@ -50,6 +50,14 @@ pub struct Seen {
     /// with a new key is taken. 0: not known yet, and no renewal is taken.
     #[serde(default)]
     pub key_until: u64,
+    /// The key type of the certificate the machine last came online with,
+    /// on its pinned key (`ML-DSA-65`, `ECDSA`, …), and whether that
+    /// certificate was ML-DSA throughout (what `require_ml_dsa` takes).
+    /// Unknown until it comes online after a move of its pin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_algorithm: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ml_dsa: Option<bool>,
 }
 
 pub fn create_private_dir(dir: &Path) -> io::Result<()> {

@@ -4,76 +4,12 @@
 mod common;
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
 use actp_relay::Timing;
 use actp_server::relay::Status;
 use common::*;
 use serde_json::{Value, json};
-use tokio::net::TcpStream;
-
-/// A TLS connection to the relay with the device certificate `cert`.
-async fn device_tls(
-    pki: &Pki,
-    port: u16,
-    cert: &(PathBuf, PathBuf),
-) -> tokio_rustls::client::TlsStream<TcpStream> {
-    use rustls::pki_types::pem::PemObject;
-    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-    let mut roots = rustls::RootCertStore::empty();
-    for c in CertificateDer::pem_file_iter(pki.dir.join("relay-ca.pem")).unwrap() {
-        roots.add(c.unwrap()).unwrap();
-    }
-    let tls = rustls::ClientConfig::builder_with_provider(actp_proto::tls::provider(
-        actp_proto::tls::Hop::Actp,
-    ))
-    .with_protocol_versions(&[&rustls::version::TLS13])
-    .unwrap()
-    .with_root_certificates(roots)
-    .with_client_auth_cert(
-        CertificateDer::pem_file_iter(&cert.0)
-            .unwrap()
-            .map(|c| c.unwrap())
-            .collect(),
-        PrivateKeyDer::from_pem_file(&cert.1).unwrap(),
-    )
-    .unwrap();
-    let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    tokio_rustls::TlsConnector::from(Arc::new(tls))
-        .connect("localhost".try_into().unwrap(), tcp)
-        .await
-        .unwrap()
-}
-
-/// What the relay answers a machine holding `cert`. With no issuer
-/// configured, a machine it accepts gets 404 `not_found` from the issuer
-/// route: the machine check comes first.
-async fn as_machine(pki: &Pki, port: u16, cert: &(PathBuf, PathBuf)) -> (u16, String) {
-    let tls = device_tls(pki, port, cert).await;
-    let (mut sender, conn) =
-        hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(tls))
-            .await
-            .unwrap();
-    tokio::spawn(conn);
-    let req = http::Request::get("/relay/v1/issuer/v1/anything")
-        .header("host", "localhost")
-        .body(http_body_util::Empty::<bytes::Bytes>::new())
-        .unwrap();
-    let resp = sender.send_request(req).await.unwrap();
-    let status = resp.status().as_u16();
-    use http_body_util::BodyExt;
-    let body: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes())
-        .unwrap_or(Value::Null);
-    (status, body["error"].as_str().unwrap_or("").to_string())
-}
-
-const ACCEPTED: (u16, &str) = (404, "not_found");
-const KEY_CHANGED: (u16, &str) = (403, "machine_key_changed");
-
-fn is(got: &(u16, String), want: (u16, &str)) -> bool {
-    got.0 == want.0 && got.1 == want.1
-}
 
 /// A device certificate for `cn` with a fresh key, valid for `days` more,
 /// issued a day ago.
@@ -391,17 +327,6 @@ async fn another_key_cannot_take_a_machines_places_nor_a_machine_anyones() {
     assert_eq!(status, 200);
 }
 
-/// The SHA-256 of the public key in the certificate at `pem`, as hex.
-fn key_of(pem: &std::path::Path) -> String {
-    use rustls::pki_types::CertificateDer;
-    use rustls::pki_types::pem::PemObject;
-    use sha2::Digest;
-    use x509_parser::prelude::{FromDer, X509Certificate};
-    let der = CertificateDer::from_pem_file(pem).unwrap();
-    let (_, x) = X509Certificate::from_der(der.as_ref()).unwrap();
-    hex::encode(sha2::Sha256::digest(x.public_key().raw))
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn each_machine_holds_only_so_many_connections() {
     let dir = scratch("per-machine");
@@ -523,76 +448,6 @@ async fn a_tunnel_that_carries_nothing_is_cut() {
 
 // ---- key continuity ----
 
-/// A POST to the relay as the machine holding `cert`: the status and the
-/// error code or body.
-async fn post_as(
-    pki: &Pki,
-    port: u16,
-    cert: &(PathBuf, PathBuf),
-    path: &str,
-    body: Value,
-) -> (u16, Value) {
-    let tls = device_tls(pki, port, cert).await;
-    let (mut sender, conn) =
-        hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(tls))
-            .await
-            .unwrap();
-    tokio::spawn(conn);
-    let req = http::Request::post(path)
-        .header("host", "localhost")
-        .header("content-type", "application/json")
-        .body(http_body_util::Full::new(bytes::Bytes::from(
-            body.to_string(),
-        )))
-        .unwrap();
-    let resp = sender.send_request(req).await.unwrap();
-    let status = resp.status().as_u16();
-    use http_body_util::BodyExt;
-    let body: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes())
-        .unwrap_or(Value::Null);
-    (status, body)
-}
-
-async fn nonce(pki: &Pki, port: u16, cert: &(PathBuf, PathBuf)) -> String {
-    let (status, b) = post_as(pki, port, cert, "/relay/v1/rekey/challenge", json!({})).await;
-    assert_eq!(status, 200, "{b}");
-    b["nonce"].as_str().unwrap().to_string()
-}
-
-fn der(pem: &std::path::Path) -> Vec<u8> {
-    use rustls::pki_types::CertificateDer;
-    use rustls::pki_types::pem::PemObject;
-    CertificateDer::from_pem_file(pem)
-        .unwrap()
-        .as_ref()
-        .to_vec()
-}
-
-/// A continuity request for `next`'s certificate, signed by `signer`'s key
-/// over `machine` and `signed_nonce`, sent with `sent_nonce`.
-fn proof(
-    next: &(PathBuf, PathBuf),
-    signer: &(PathBuf, PathBuf),
-    machine: &str,
-    signed_nonce: &str,
-    sent_nonce: &str,
-) -> Value {
-    use base64::Engine;
-    use rustls::pki_types::PrivateKeyDer;
-    use rustls::pki_types::pem::PemObject;
-    let b64 = base64::engine::general_purpose::STANDARD;
-    let leaf = der(&next.0);
-    let key = PrivateKeyDer::from_pem_file(&signer.1).unwrap();
-    let msg = actp_proto::relay::rekey_message(machine, signed_nonce, &leaf);
-    let (scheme, sig) = actp_proto::relay::rekey_sign(&key, &msg).unwrap();
-    json!({
-        "certificates": [b64.encode(&leaf)],
-        "nonce": sent_nonce,
-        "scheme": scheme,
-        "signature": b64.encode(sig),
-    })
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_machine_moves_to_its_next_key_with_the_old_keys_proof() {
     let dir = scratch("continuity");
@@ -608,6 +463,7 @@ async fn a_machine_moves_to_its_next_key_with_the_old_keys_proof() {
         cert: cert.to_string_lossy().into_owned(),
         key: key.to_string_lossy().into_owned(),
         ca: dir.join("relay-ca.pem").to_string_lossy().into_owned(),
+        require_ml_dsa: false,
     };
     let tokens = format!(
         "  tokens:\n    - name: it\n      hash: \"{}\"\n      agents: [\"*\"]\n      workspaces: [\"*\"]\n      default_workspace: site\n",
@@ -720,6 +576,7 @@ fn a_swap_cut_short_is_repaired_at_start_and_a_key_never_lands_without_its_certi
         cert: cert.0.to_string_lossy().into_owned(),
         key: cert.1.to_string_lossy().into_owned(),
         ca: pki.dir.join("relay-ca.pem").to_string_lossy().into_owned(),
+        require_ml_dsa: false,
     };
     // The key moved in, the certificate did not: the machine could not start.
     let cert = device_for_days(&pki, "laptop-a", "current", 365);
@@ -785,6 +642,7 @@ async fn continuity_laptop(
         cert: cert.0.to_string_lossy().into_owned(),
         key: cert.1.to_string_lossy().into_owned(),
         ca: pki.dir.join("relay-ca.pem").to_string_lossy().into_owned(),
+        require_ml_dsa: false,
     };
     start_laptop_full(pki, "laptop-a", env.port, cert.clone(), "", None, |o| {
         o.continuity = Some(files.clone());
@@ -1093,17 +951,36 @@ fn continuity_proofs_work_for_each_key_type_and_only_as_signed() {
     )
     .unwrap();
     let keys = [
-        KeyPair::generate_for(&PKCS_ED25519).unwrap(),
-        KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap(),
-        KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap(),
-        rsa,
+        (
+            KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap(),
+            0x0905,
+        ),
+        (
+            KeyPair::generate_for(&rcgen::PKCS_ML_DSA_87).unwrap(),
+            0x0906,
+        ),
+        (
+            KeyPair::generate_for(&rcgen::PKCS_ML_DSA_44).unwrap(),
+            0x0904,
+        ),
+        (KeyPair::generate_for(&PKCS_ED25519).unwrap(), 0x0807),
+        (
+            KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap(),
+            0x0403,
+        ),
+        (
+            KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap(),
+            0x0503,
+        ),
+        (rsa, 0x0804),
     ];
-    for key in &keys {
+    for (key, want) in &keys {
         let alg = key.algorithm();
         let cert = cert_for(key);
         let der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
         let msg = actp_proto::relay::rekey_message("laptop-a", &"ab".repeat(32), b"next leaf");
         let (scheme, sig) = actp_proto::relay::rekey_sign(&der, &msg).unwrap();
+        assert_eq!(scheme, *want, "{alg:?}");
         assert!(
             actp_proto::relay::rekey_verify(&cert, scheme, &msg, &sig),
             "{alg:?}"

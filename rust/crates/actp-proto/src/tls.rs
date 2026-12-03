@@ -21,8 +21,9 @@
 //!
 //! Any other value refuses to start ([`init`]).
 //!
-//! Device, caller and server certificates are a separate matter: see
-//! docs/relay.md, "Certificates and ML-DSA".
+//! Certificates are a separate matter: device, caller, CA and relay
+//! certificates may be ML-DSA (post-quantum signatures) or classical, side
+//! by side ([`crate::pki`]; docs/relay.md, "Certificates and ML-DSA").
 
 use std::error::Error as StdError;
 use std::fmt;

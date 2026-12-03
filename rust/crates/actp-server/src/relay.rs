@@ -164,14 +164,25 @@ pub(crate) fn client_tls_with(
     }
     // TLS 1.3 only, as at the relay: the device certificate is not sent in
     // the clear.
-    let cfg = rustls::ClientConfig::builder_with_provider(actp_proto::tls::provider(
-        actp_proto::tls::Hop::Actp,
-    ))
-    .with_protocol_versions(&[&rustls::version::TLS13])
-    .map_err(io::Error::other)?
-    .with_root_certificates(roots)
-    .with_client_auth_cert(certs, key)
-    .map_err(io::Error::other)?;
+    let provider = actp_proto::tls::provider(actp_proto::tls::Hop::Actp);
+    let builder = rustls::ClientConfig::builder_with_provider(provider.clone())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(io::Error::other)?;
+    let builder = if relay.require_ml_dsa {
+        builder.dangerous().with_custom_certificate_verifier(
+            actp_proto::pki::ml_dsa_only_server_verifier(
+                Arc::new(roots),
+                provider,
+                "require_ml_dsa",
+            )
+            .map_err(io::Error::other)?,
+        )
+    } else {
+        builder.with_root_certificates(roots)
+    };
+    let cfg = builder
+        .with_client_auth_cert(certs, key)
+        .map_err(io::Error::other)?;
     Ok(Arc::new(cfg))
 }
 

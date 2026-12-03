@@ -67,8 +67,13 @@ pub fn rekey_message(machine: &str, nonce: &str, next_leaf: &[u8]) -> Vec<u8> {
     m
 }
 
-/// The signature schemes a continuity proof may use.
-const REKEY_SCHEMES: [rustls::SignatureScheme; 4] = [
+/// The signature schemes a continuity proof may use: one per key type a
+/// device certificate may have. ML-DSA signs the message itself (pure
+/// ML-DSA, empty context), as in TLS 1.3.
+const REKEY_SCHEMES: [rustls::SignatureScheme; 7] = [
+    rustls::SignatureScheme::ML_DSA_65,
+    rustls::SignatureScheme::ML_DSA_87,
+    rustls::SignatureScheme::ML_DSA_44,
     rustls::SignatureScheme::ED25519,
     rustls::SignatureScheme::ECDSA_NISTP256_SHA256,
     rustls::SignatureScheme::ECDSA_NISTP384_SHA384,
@@ -102,6 +107,9 @@ pub fn rekey_verify(signer: &[u8], scheme: u16, message: &[u8], signature: &[u8]
         S::ECDSA_NISTP256_SHA256 => alg::ECDSA_P256_SHA256,
         S::ECDSA_NISTP384_SHA384 => alg::ECDSA_P384_SHA384,
         S::RSA_PSS_SHA256 => alg::RSA_PSS_2048_8192_SHA256_LEGACY_KEY,
+        S::ML_DSA_44 => alg::ML_DSA_44,
+        S::ML_DSA_65 => alg::ML_DSA_65,
+        S::ML_DSA_87 => alg::ML_DSA_87,
         _ => return false,
     };
     let der = rustls::pki_types::CertificateDer::from(signer);

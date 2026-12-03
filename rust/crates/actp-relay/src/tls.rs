@@ -53,6 +53,14 @@ pub struct Setup {
     pub config: Arc<rustls::ServerConfig>,
     pub devices: Arc<dyn ClientCertVerifier>,
     pub callers: Arc<dyn ClientCertVerifier>,
+    /// `require_ml_dsa`: valid chains that are not ML-DSA throughout are
+    /// [`Kind::Classical`].
+    pub require_ml_dsa: bool,
+}
+
+/// Why a chain is refused under `require_ml_dsa`, naming the setting.
+pub fn classical_refusal(why: &str) -> String {
+    format!("require_ml_dsa is on at the relay and {why}")
 }
 
 fn valid(verifier: &Arc<dyn ClientCertVerifier>, chain: &[CertificateDer<'static>]) -> bool {
@@ -76,6 +84,9 @@ pub enum Kind {
     Both,
     /// Valid under neither now (revoked, expired, an issuer without a list).
     Invalid,
+    /// A valid device or caller certificate that is not ML-DSA throughout,
+    /// while `require_ml_dsa` is on.
+    Classical,
 }
 
 impl Setup {
@@ -84,12 +95,25 @@ impl Setup {
         if chain.is_empty() {
             return Kind::None;
         }
-        match (self.still_valid(chain), self.caller_valid(chain)) {
+        let kind = match (self.still_valid(chain), self.caller_valid(chain)) {
             (true, true) => Kind::Both,
             (true, false) => Kind::Device,
             (false, true) => Kind::Caller,
             (false, false) => Kind::Invalid,
+        };
+        match kind {
+            Kind::Device | Kind::Caller if self.not_ml_dsa(chain).is_some() => Kind::Classical,
+            k => k,
         }
+    }
+
+    /// Why `chain` is refused under `require_ml_dsa`, if it is (always
+    /// `None` while the setting is off).
+    pub fn not_ml_dsa(&self, chain: &[CertificateDer<'static>]) -> Option<String> {
+        if !self.require_ml_dsa {
+            return None;
+        }
+        actp_proto::pki::not_ml_dsa(chain)
     }
 
     /// Whether a chain (leaf first) is a valid device certificate now:
@@ -221,6 +245,7 @@ pub fn server_config(cfg: &Config) -> io::Result<Setup> {
         config: Arc::new(sc),
         devices,
         callers,
+        require_ml_dsa: cfg.require_ml_dsa,
     })
 }
 

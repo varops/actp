@@ -10,6 +10,7 @@ pub mod endpoint;
 pub mod frame;
 pub mod gojson;
 pub mod jsonrpc;
+pub mod pki;
 pub mod relay;
 pub mod tls;
 pub mod wsio;

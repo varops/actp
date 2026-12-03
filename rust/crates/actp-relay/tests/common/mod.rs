@@ -79,6 +79,8 @@ pub fn scratch(name: &str) -> PathBuf {
 
 pub struct Pki {
     pub dir: PathBuf,
+    /// The CA of the relay's own certificate (`relay-ca.pem`).
+    pub relay_ca: Issuer<'static, KeyPair>,
     pub device_ca: Issuer<'static, KeyPair>,
     pub caller_ca: Issuer<'static, KeyPair>,
 }
@@ -86,8 +88,19 @@ pub struct Pki {
 /// The caller certificate tests use unless they say otherwise.
 pub const CALLER: &str = "it-bridge";
 
+/// The key type of new CA, device and caller certificates: ML-DSA-65.
+/// Tests of the other types say so.
+pub fn new_key() -> KeyPair {
+    KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap()
+}
+
+/// A CA with an ML-DSA-65 key.
 pub fn ca(cn: &str) -> (CertificateParams, KeyPair, String) {
-    let key = KeyPair::generate().unwrap();
+    ca_with(cn, new_key())
+}
+
+/// A CA with `key`.
+pub fn ca_with(cn: &str, key: KeyPair) -> (CertificateParams, KeyPair, String) {
     let mut p = CertificateParams::new(Vec::<String>::new()).unwrap();
     p.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     p.distinguished_name.push(DnType::CommonName, cn);
@@ -123,6 +136,7 @@ impl Pki {
         std::fs::write(dir.join("caller-ca.pem"), cpem).unwrap();
         let pki = Pki {
             dir: dir.to_path_buf(),
+            relay_ca,
             device_ca: Issuer::new(dp, dk),
             caller_ca: Issuer::new(cp, ck),
         };
@@ -147,7 +161,7 @@ impl Pki {
         issuer: Option<&Issuer<'static, KeyPair>>,
         edit: impl FnOnce(&mut CertificateParams),
     ) -> (PathBuf, PathBuf) {
-        let key = KeyPair::generate().unwrap();
+        let key = new_key();
         let mut p = CertificateParams::new(Vec::<String>::new()).unwrap();
         p.distinguished_name.push(DnType::CommonName, cn);
         p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
@@ -204,7 +218,7 @@ impl Pki {
         issuer: Option<&Issuer<'static, KeyPair>>,
         edit: impl FnOnce(&mut CertificateParams),
     ) -> (PathBuf, PathBuf) {
-        let key = KeyPair::generate().unwrap();
+        let key = new_key();
         let mut p = CertificateParams::new(Vec::<String>::new()).unwrap();
         p.distinguished_name.push(DnType::CommonName, cn);
         p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
@@ -232,7 +246,7 @@ impl Pki {
         self.crl_by(&self.caller_ca, name, serials, false)
     }
 
-    fn crl_by(
+    pub fn crl_by(
         &self,
         issuer: &Issuer<'static, KeyPair>,
         name: &str,
@@ -890,4 +904,150 @@ impl<T: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for Recorder<T> {
     ) -> std::task::Poll<std::io::Result<()>> {
         std::pin::Pin::new(&mut self.io).poll_shutdown(cx)
     }
+}
+
+// ---- a machine at the relay, by hand ----
+
+/// A TLS connection to the relay with the device certificate `cert`.
+pub async fn device_tls(
+    pki: &Pki,
+    port: u16,
+    cert: &(PathBuf, PathBuf),
+) -> tokio_rustls::client::TlsStream<TcpStream> {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    let mut roots = rustls::RootCertStore::empty();
+    for c in CertificateDer::pem_file_iter(pki.dir.join("relay-ca.pem")).unwrap() {
+        roots.add(c.unwrap()).unwrap();
+    }
+    let tls = rustls::ClientConfig::builder_with_provider(actp_proto::tls::provider(
+        actp_proto::tls::Hop::Actp,
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_client_auth_cert(
+        CertificateDer::pem_file_iter(&cert.0)
+            .unwrap()
+            .map(|c| c.unwrap())
+            .collect(),
+        PrivateKeyDer::from_pem_file(&cert.1).unwrap(),
+    )
+    .unwrap();
+    let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    tokio_rustls::TlsConnector::from(Arc::new(tls))
+        .connect("localhost".try_into().unwrap(), tcp)
+        .await
+        .unwrap()
+}
+
+/// What the relay answers a machine holding `cert`. With no issuer
+/// configured, a machine it accepts gets 404 `not_found` from the issuer
+/// route: the machine check comes first.
+pub async fn as_machine(pki: &Pki, port: u16, cert: &(PathBuf, PathBuf)) -> (u16, String) {
+    let tls = device_tls(pki, port, cert).await;
+    let (mut sender, conn) =
+        hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(tls))
+            .await
+            .unwrap();
+    tokio::spawn(conn);
+    let req = http::Request::get("/relay/v1/issuer/v1/anything")
+        .header("host", "localhost")
+        .body(http_body_util::Empty::<bytes::Bytes>::new())
+        .unwrap();
+    let resp = sender.send_request(req).await.unwrap();
+    let status = resp.status().as_u16();
+    use http_body_util::BodyExt;
+    let body: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes())
+        .unwrap_or(Value::Null);
+    (status, body["error"].as_str().unwrap_or("").to_string())
+}
+
+pub const ACCEPTED: (u16, &str) = (404, "not_found");
+
+pub const KEY_CHANGED: (u16, &str) = (403, "machine_key_changed");
+
+pub fn is(got: &(u16, String), want: (u16, &str)) -> bool {
+    got.0 == want.0 && got.1 == want.1
+}
+
+/// The SHA-256 of the public key in the certificate at `pem`, as hex.
+pub fn key_of(pem: &std::path::Path) -> String {
+    use rustls::pki_types::CertificateDer;
+    use rustls::pki_types::pem::PemObject;
+    use sha2::Digest;
+    use x509_parser::prelude::{FromDer, X509Certificate};
+    let der = CertificateDer::from_pem_file(pem).unwrap();
+    let (_, x) = X509Certificate::from_der(der.as_ref()).unwrap();
+    hex::encode(sha2::Sha256::digest(x.public_key().raw))
+}
+
+/// A POST to the relay as the machine holding `cert`: the status and the
+/// error code or body.
+pub async fn post_as(
+    pki: &Pki,
+    port: u16,
+    cert: &(PathBuf, PathBuf),
+    path: &str,
+    body: Value,
+) -> (u16, Value) {
+    let tls = device_tls(pki, port, cert).await;
+    let (mut sender, conn) =
+        hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(tls))
+            .await
+            .unwrap();
+    tokio::spawn(conn);
+    let req = http::Request::post(path)
+        .header("host", "localhost")
+        .header("content-type", "application/json")
+        .body(http_body_util::Full::new(bytes::Bytes::from(
+            body.to_string(),
+        )))
+        .unwrap();
+    let resp = sender.send_request(req).await.unwrap();
+    let status = resp.status().as_u16();
+    use http_body_util::BodyExt;
+    let body: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes())
+        .unwrap_or(Value::Null);
+    (status, body)
+}
+
+pub async fn nonce(pki: &Pki, port: u16, cert: &(PathBuf, PathBuf)) -> String {
+    let (status, b) = post_as(pki, port, cert, "/relay/v1/rekey/challenge", json!({})).await;
+    assert_eq!(status, 200, "{b}");
+    b["nonce"].as_str().unwrap().to_string()
+}
+
+pub fn der(pem: &std::path::Path) -> Vec<u8> {
+    use rustls::pki_types::CertificateDer;
+    use rustls::pki_types::pem::PemObject;
+    CertificateDer::from_pem_file(pem)
+        .unwrap()
+        .as_ref()
+        .to_vec()
+}
+
+/// A continuity request for `next`'s certificate, signed by `signer`'s key
+/// over `machine` and `signed_nonce`, sent with `sent_nonce`.
+pub fn proof(
+    next: &(PathBuf, PathBuf),
+    signer: &(PathBuf, PathBuf),
+    machine: &str,
+    signed_nonce: &str,
+    sent_nonce: &str,
+) -> Value {
+    use base64::Engine;
+    use rustls::pki_types::PrivateKeyDer;
+    use rustls::pki_types::pem::PemObject;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let leaf = der(&next.0);
+    let key = PrivateKeyDer::from_pem_file(&signer.1).unwrap();
+    let msg = actp_proto::relay::rekey_message(machine, signed_nonce, &leaf);
+    let (scheme, sig) = actp_proto::relay::rekey_sign(&key, &msg).unwrap();
+    json!({
+        "certificates": [b64.encode(&leaf)],
+        "nonce": sent_nonce,
+        "scheme": scheme,
+        "signature": b64.encode(sig),
+    })
 }
