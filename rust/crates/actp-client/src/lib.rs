@@ -132,14 +132,12 @@ impl RelayRoute {
             }
         }
         // TLS 1.3 only: the caller certificate is not sent in the clear.
-        let relay_tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(|e| e.to_string())?
-        .with_root_certificates(roots)
-        .with_client_auth_cert(certs(caller_cert)?, key)
-        .map_err(|e| format!("{}: {e}", caller_cert.display()))?;
+        let relay_tls = rustls::ClientConfig::builder_with_provider(actp_proto::tls::provider())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(|e| e.to_string())?
+            .with_root_certificates(roots)
+            .with_client_auth_cert(certs(caller_cert)?, key)
+            .map_err(|e| format!("{}: {e}", caller_cert.display()))?;
         let (machine_name, device_ca, device_crls) = (
             machine.to_string(),
             device_ca.to_path_buf(),
@@ -890,19 +888,18 @@ pub fn no_server_hint(base: &str) -> String {
     msg
 }
 
-/// TLS with the OS trust store and the ring crypto provider.
+/// TLS with the OS trust store and the shared crypto provider
+/// ([`actp_proto::tls::provider`]: post-quantum key exchange first).
 pub fn default_tls() -> Result<Arc<rustls::ClientConfig>, String> {
     let mut roots = rustls::RootCertStore::empty();
     for c in rustls_native_certs::load_native_certs().certs {
         let _ = roots.add(c);
     }
-    let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(|e| e.to_string())?
-    .with_root_certificates(roots)
-    .with_no_client_auth();
+    let cfg = rustls::ClientConfig::builder_with_provider(actp_proto::tls::provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
     Ok(Arc::new(cfg))
 }
 

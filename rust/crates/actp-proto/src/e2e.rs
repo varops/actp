@@ -18,7 +18,7 @@
 use std::sync::Arc;
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms};
+use rustls::crypto::WebPkiSupportedAlgorithms;
 use rustls::pki_types::{
     CertificateDer, CertificateRevocationListDer, PrivateKeyDer, ServerName, TrustAnchor, UnixTime,
 };
@@ -104,10 +104,6 @@ pub fn machine_name(cert: &CertificateDer<'_>, which: MachineName) -> Result<Str
     }
 }
 
-fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
-}
-
 /// The machine's side: TLS 1.3 with its device certificate (leaf first,
 /// then intermediates), [`ALPN`] only, no client certificate (callers prove
 /// themselves inside, with tokens or papers), no session resumption.
@@ -115,7 +111,7 @@ pub fn server_config(
     chain: Vec<CertificateDer<'static>>,
     key: PrivateKeyDer<'static>,
 ) -> Result<Arc<rustls::ServerConfig>, rustls::Error> {
-    let mut sc = rustls::ServerConfig::builder_with_provider(provider())
+    let mut sc = rustls::ServerConfig::builder_with_provider(crate::tls::provider())
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_no_client_auth()
         .with_single_cert(chain, key)?;
@@ -157,7 +153,7 @@ pub fn client_config(
                 .map_err(|e| format!("a device revocation list: {e:?}"))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let provider = provider();
+    let provider = crate::tls::provider();
     let verifier = Arc::new(MachineVerifier {
         roots,
         crls,

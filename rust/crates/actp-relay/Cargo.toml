@@ -37,5 +37,5 @@ x509-parser.workspace = true
 [dev-dependencies]
 actp-client.workspace = true
 actp-server = { workspace = true, features = ["testing"] }
-rcgen = "0.14"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 time = "0.3"

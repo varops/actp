@@ -164,14 +164,12 @@ pub(crate) fn client_tls_with(
     }
     // TLS 1.3 only, as at the relay: the device certificate is not sent in
     // the clear.
-    let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_protocol_versions(&[&rustls::version::TLS13])
-    .map_err(io::Error::other)?
-    .with_root_certificates(roots)
-    .with_client_auth_cert(certs, key)
-    .map_err(io::Error::other)?;
+    let cfg = rustls::ClientConfig::builder_with_provider(actp_proto::tls::provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(io::Error::other)?
+        .with_root_certificates(roots)
+        .with_client_auth_cert(certs, key)
+        .map_err(io::Error::other)?;
     Ok(Arc::new(cfg))
 }
 

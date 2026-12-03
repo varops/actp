@@ -81,7 +81,7 @@ pub fn rekey_sign(
     key: &rustls::pki_types::PrivateKeyDer<'_>,
     message: &[u8],
 ) -> Result<(u16, Vec<u8>), String> {
-    let key = rustls::crypto::ring::default_provider()
+    let key = crate::tls::provider()
         .key_provider
         .load_private_key(key.clone_key())
         .map_err(|e| format!("the device key: {e}"))?;
@@ -96,7 +96,7 @@ pub fn rekey_sign(
 /// public key of the certificate `signer` (DER).
 pub fn rekey_verify(signer: &[u8], scheme: u16, message: &[u8], signature: &[u8]) -> bool {
     use rustls::SignatureScheme as S;
-    use webpki::ring as alg;
+    use webpki::aws_lc_rs as alg;
     let algorithm: &dyn rustls::pki_types::SignatureVerificationAlgorithm = match S::from(scheme) {
         S::ED25519 => alg::ED25519,
         S::ECDSA_NISTP256_SHA256 => alg::ECDSA_P256_SHA256,

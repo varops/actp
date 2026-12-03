@@ -178,13 +178,11 @@ impl Issuer {
             if roots.is_empty() {
                 return Err(bad("ca: no certificate in the file"));
             }
-            let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-                rustls::crypto::ring::default_provider(),
-            ))
-            .with_safe_default_protocol_versions()
-            .map_err(io::Error::other)?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+            let mut tls = rustls::ClientConfig::builder_with_provider(actp_proto::tls::provider())
+                .with_safe_default_protocol_versions()
+                .map_err(io::Error::other)?
+                .with_root_certificates(roots)
+                .with_no_client_auth();
             tls.alpn_protocols = vec![b"http/1.1".to_vec()];
             Some(Arc::new(tls))
         } else {
@@ -343,4 +341,35 @@ where
 
 fn is_loopback_ip(host: &str) -> bool {
     host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_https_issuer_offers_post_quantum_key_exchange_first() {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let ca = rcgen::CertificateParams::new(vec!["127.0.0.1".to_string()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        let path = std::env::temp_dir().join(format!("actp-issuer-pq-{}.pem", std::process::id()));
+        std::fs::write(&path, ca.pem()).unwrap();
+        let cfg = config::Issuer {
+            url: "https://127.0.0.1:8443".into(),
+            ca: Some(path.clone()),
+            headers: Default::default(),
+            paths: vec!["/v1/generation/signed".into()],
+            rate: config::Rate::default(),
+            timeout_seconds: 5,
+        };
+        let issuer = Issuer::from_config(&cfg, Limits::new(cfg.rate.clone()));
+        let _ = std::fs::remove_file(&path);
+        let tls = issuer.unwrap().tls.unwrap();
+        assert_eq!(
+            tls.crypto_provider().kx_groups[0].name(),
+            rustls::NamedGroup::X25519MLKEM768
+        );
+    }
 }
