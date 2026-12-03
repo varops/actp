@@ -219,6 +219,10 @@ func (d *Dashboard) remoteAgents(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	if _, err := tlspolicy.CheckURL(rm.URL); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 	client, err := api.NewClientWithResponses(rm.URL, api.WithHTTPClient(tlspolicy.Client()), api.WithRequestEditorFn(func(ctx context.Context, req *http.Request) error {
 		req.Header.Set("Authorization", "Bearer "+token)
 		return nil

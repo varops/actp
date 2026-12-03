@@ -425,7 +425,7 @@ ACROPOLIS_TLS_KEX=pq-only
 issuer	idp.example.com:443	-	-	FAIL	received fatal alert: HandshakeFailure: the peer refused the handshake, most likely because it has no post-quantum key exchange (…)
 ```
 
-Each line is the upstream, the TLS version, the key exchange group, and OK or FAIL under the current setting; a plain `http://` issuer (loopback only) prints `plain http (no TLS)`. The command exits 1 if any upstream fails. A machine's check presents its device certificate if the relay asks, as the machine does; nothing follows the handshake (no WebSocket, no request).
+Each line is the upstream, the TLS version, the key exchange group, and OK or FAIL under the current setting; a plain `http://` issuer prints `plain http (no TLS)` (the relay takes one only on loopback; off loopback the check would mark it FAIL under `pq-only` and WARN under `prefer-pq`, the rule the bridges apply to server URLs). The command exits 1 if any upstream fails. Each handshake has 10 seconds to connect and 10 for each read and write; looking up the name is not covered and takes as long as the system resolver does. A machine's check presents its device certificate if the relay asks, as the machine does; nothing follows the handshake (no WebSocket, no request).
 
 ## Org mode
 

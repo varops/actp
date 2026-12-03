@@ -37,6 +37,9 @@ func cmdAgents(args []string) error {
 		return err
 	}
 	baseURL, remote := resolveServer(cfg, target)
+	if err := checkServerURL(baseURL); err != nil {
+		return err
+	}
 	token, err := resolveToken(*tokenEnv, *tokenFile, remote)
 	if err != nil {
 		return err

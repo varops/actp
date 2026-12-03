@@ -1492,6 +1492,46 @@ async fn kex_setting_matches_go() {
         assert_eq!(rust, go, "{kex}");
         assert!(go.1.contains("ACROPOLIS_TLS_KEX") && go.1.contains("prefer-pq"));
     }
+    // Plain HTTP to a host that is not loopback: refused by both bridges
+    // under the default pq-only, with the same message; warned about under
+    // prefer-pq.
+    let bridge = |which: Impl, kex: Option<&str>| {
+        let mut cmd = std::process::Command::new(bin(which));
+        cmd.args(["test@http://agents.example.com", "--config"])
+            .arg(&path)
+            .env("HOME", &d.home)
+            .env("USERPROFILE", &d.home)
+            .env("APPDATA", d.home.join("AppData"))
+            .env("ACTP_EMPTY_TOKEN", "")
+            .args(["--token-env", "ACTP_EMPTY_TOKEN"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null());
+        match kex {
+            Some(v) => cmd.env("ACROPOLIS_TLS_KEX", v),
+            None => cmd.env_remove("ACROPOLIS_TLS_KEX"),
+        };
+        let out = cmd.output().unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let (go, rust) = (bridge(Impl::Go, None), bridge(Impl::Rust, None));
+    assert_eq!(go.0, Some(1), "{go:?}");
+    assert_eq!(rust, go);
+    assert!(
+        go.1.contains("ACROPOLIS_TLS_KEX=pq-only refuses http://agents.example.com"),
+        "{go:?}"
+    );
+    for which in [Impl::Go, Impl::Rust] {
+        // Past the URL check, the empty token stops it.
+        let (code, err) = bridge(which, Some("prefer-pq"));
+        assert_eq!(code, Some(1), "{which:?}: {err}");
+        assert!(
+            err.contains("warning: http://agents.example.com is plain HTTP"),
+            "{which:?}: {err}"
+        );
+    }
     // `actp tls-check` (Rust only: the relay is Rust only) with no relay
     // configured has nothing to reach, and says so.
     let out = std::process::Command::new(bin(Impl::Rust))

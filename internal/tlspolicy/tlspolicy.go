@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -133,6 +134,51 @@ func TransportFor(p Policy) *http.Transport {
 func Client() *http.Client { return client() }
 
 var client = sync.OnceValue(func() *http.Client { return &http.Client{Transport: Transport()} })
+
+// IsLoopbackHost reports whether host (a name, or an address with or
+// without brackets) is loopback: localhost, 127.0.0.0/8 or ::1.
+func IsLoopbackHost(host string) bool {
+	h := strings.Trim(host, "[]")
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+// CheckURL is [Policy.CheckURL] under the current policy.
+func CheckURL(raw string) (warning string, err error) {
+	p, err := Current()
+	if err != nil {
+		return "", err
+	}
+	return p.CheckURL(raw)
+}
+
+// CheckURL says whether a configured URL may be used under p. A plain
+// http:// or ws:// URL to a host that is not loopback is refused under
+// pq-only (the error names the setting and the URL) and allowed with a
+// warning under prefer-pq. Anything else passes: TLS URLs follow the key
+// exchange policy, and loopback never leaves the machine.
+func (p Policy) CheckURL(raw string) (warning string, err error) {
+	u, perr := url.Parse(raw)
+	if perr != nil {
+		return "", nil // not a URL: whatever uses it says so
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "ws":
+	default:
+		return "", nil
+	}
+	if IsLoopbackHost(u.Hostname()) {
+		return "", nil
+	}
+	u.User = nil
+	if p == PQOnly {
+		return "", fmt.Errorf("%s=pq-only refuses %s: plain HTTP to a host that is not loopback has no key exchange at all; use https:// (or wss://), or set %s=prefer-pq", Setting, u, Setting)
+	}
+	return u.String() + " is plain HTTP to a host that is not loopback: nothing on it is encrypted", nil
+}
 
 // Explain adds the setting to err when it is a handshake that failed
 // because the peer has no post-quantum key exchange (or no TLS 1.3) under

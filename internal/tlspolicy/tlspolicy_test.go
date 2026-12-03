@@ -195,3 +195,23 @@ func TestExplainLeavesOtherErrorsAlone(t *testing.T) {
 		t.Fatal("wrapped nil")
 	}
 }
+
+func TestCheckURL(t *testing.T) {
+	for _, u := range []string{"http://agents.example.com", "ws://10.0.0.5:7860/x", "HTTP://box:80", "http://user:secret@agents.example.com/path", "http://[2001:db8::1]:7860"} {
+		_, err := PQOnly.CheckURL(u)
+		if err == nil || !strings.Contains(err.Error(), Setting) || !strings.Contains(err.Error(), "prefer-pq") || strings.Contains(err.Error(), "secret") {
+			t.Errorf("pq-only %s: %v", u, err)
+		}
+		w, err := PreferPQ.CheckURL(u)
+		if err != nil || !strings.Contains(w, "plain HTTP") {
+			t.Errorf("prefer-pq %s: %q, %v", u, w, err)
+		}
+	}
+	for _, u := range []string{"http://localhost:7860", "http://127.0.0.1:7860", "ws://127.1.2.3/x", "http://[::1]:7860", "https://agents.example.com", "wss://relay.example.com"} {
+		for _, p := range []Policy{PQOnly, PreferPQ} {
+			if w, err := p.CheckURL(u); w != "" || err != nil {
+				t.Errorf("%s %s: %q, %v", p, u, w, err)
+			}
+		}
+	}
+}

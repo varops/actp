@@ -59,6 +59,9 @@ func cmdRemote(args []string) error {
 		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 			return fmt.Errorf("URL must look like https://host[:port], got %q", rawURL)
 		}
+		if err := checkServerURL(rawURL); err != nil {
+			return err
+		}
 		r := config.Remote{Name: name, URL: strings.TrimSuffix(rawURL, "/"), TokenEnv: *tokenEnv, TokenFile: *tokenFile}
 		if *tokenStdin {
 			line, err := bufio.NewReader(os.Stdin).ReadString('\n')

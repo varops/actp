@@ -237,6 +237,11 @@ async fn cmd_bridge(args: &[String]) -> Result<(), Exit> {
     };
     let cfg = Config::load(f.get("config").map(PathBuf::from).as_deref())?;
     let (base_url, remote) = resolve_server(&cfg, server);
+    // Plain HTTP off loopback: refused under pq-only, warned about otherwise.
+    let policy = actp_proto::tls::policy().map_err(fail)?;
+    if let Some(warning) = actp_proto::tls::plain_url(policy, &base_url).map_err(fail)? {
+        eprintln!("actp: warning: {warning}");
+    }
     let token = resolve_token(
         f.get("token-env").unwrap_or(""),
         f.get("token-file").unwrap_or(""),

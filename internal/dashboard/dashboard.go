@@ -28,6 +28,7 @@ import (
 	"github.com/varops/actp/internal/installer"
 	"github.com/varops/actp/internal/server"
 	"github.com/varops/actp/internal/terminal"
+	"github.com/varops/actp/internal/tlspolicy"
 	"github.com/varops/actp/internal/tunnel"
 )
 
@@ -424,6 +425,10 @@ func (d *Dashboard) addRemote(w http.ResponseWriter, r *http.Request) {
 	}
 	if cfg.Remote(req.Name) != nil {
 		writeErr(w, http.StatusConflict, fmt.Errorf("a remote named %q already exists", req.Name))
+		return
+	}
+	if _, err := tlspolicy.CheckURL(req.URL); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
 	remote := config.Remote{Name: req.Name, URL: strings.TrimSuffix(req.URL, "/")}

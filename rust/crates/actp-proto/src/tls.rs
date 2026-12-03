@@ -188,6 +188,64 @@ fn find_rustls<'a>(mut err: &'a (dyn StdError + 'static)) -> Option<&'a rustls::
     }
 }
 
+/// Whether `host` (a name, or an address with or without brackets) is
+/// loopback: `localhost`, 127.0.0.0/8 or ::1.
+pub fn is_loopback_host(host: &str) -> bool {
+    let h = host.trim_start_matches('[').trim_end_matches(']');
+    h.eq_ignore_ascii_case("localhost")
+        || h.parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// `url` without a user name or password, for messages.
+fn shown(url: &str) -> String {
+    match url.split_once("://") {
+        Some((scheme, rest)) => {
+            let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+            let (authority, tail) = rest.split_at(end);
+            let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+            format!("{scheme}://{host}{tail}")
+        }
+        None => url.to_string(),
+    }
+}
+
+/// The host of a URL's authority (brackets kept for IPv6), if it has one.
+fn url_host(url: &str) -> Option<&str> {
+    let rest = url.split_once("://")?.1;
+    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    let hostport = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    if hostport.starts_with('[') {
+        return hostport.find(']').map(|i| &hostport[..=i]);
+    }
+    Some(hostport.rsplit_once(':').map_or(hostport, |(h, _)| h))
+}
+
+/// Whether a configured `url` may be used under `policy`. A plain `http://`
+/// or `ws://` URL to a host that is not loopback is refused under
+/// `pq-only` (the error names the setting and the URL) and allowed with a
+/// warning under `prefer-pq` (`Ok(Some(warning))`). Anything else is
+/// `Ok(None)`: TLS URLs follow the key exchange policy, and loopback never
+/// leaves the machine.
+pub fn plain_url(policy: KexPolicy, url: &str) -> Result<Option<String>, String> {
+    let scheme = url.split_once("://").map(|(s, _)| s.to_ascii_lowercase());
+    if !matches!(scheme.as_deref(), Some("http" | "ws")) {
+        return Ok(None);
+    }
+    if url_host(url).is_some_and(is_loopback_host) {
+        return Ok(None);
+    }
+    let u = shown(url);
+    match policy {
+        KexPolicy::PqOnly => Err(format!(
+            "{SETTING}=pq-only refuses {u}: plain HTTP to a host that is not loopback has no key exchange at all; use https:// (or wss://), or set {SETTING}=prefer-pq"
+        )),
+        KexPolicy::PreferPq => Ok(Some(format!(
+            "{u} is plain HTTP to a host that is not loopback: nothing on it is encrypted"
+        ))),
+    }
+}
+
 /// An upstream a service is configured to reach, for [`check`].
 pub enum Upstream {
     /// Reached over TLS with the configuration the service ships.
@@ -214,7 +272,9 @@ pub struct Negotiated {
 }
 
 /// Opens one TLS handshake to `host:port` with `config`, then closes it
-/// without sending anything else. Blocking.
+/// without sending anything else. Blocking. `timeout` bounds the connect
+/// and each read and write, not the name lookup, which takes as long as
+/// the system resolver does.
 pub fn handshake(
     host: &str,
     port: u16,
@@ -275,7 +335,18 @@ pub fn check(policy: KexPolicy, upstreams: &[Upstream], out: &mut dyn Write) -> 
     for u in upstreams {
         match u {
             Upstream::PlainHttp { what, host, port } => {
-                writeln!(out, "{what}\t{host}:{port}\tplain http (no TLS)")?;
+                let url = format!("http://{host}:{port}");
+                match plain_url(policy, &url) {
+                    Ok(None) => writeln!(out, "{what}\t{host}:{port}\tplain http (no TLS)")?,
+                    Ok(Some(warning)) => writeln!(
+                        out,
+                        "{what}\t{host}:{port}\tplain http (no TLS)\tWARN\t{warning}"
+                    )?,
+                    Err(e) => {
+                        all_ok = false;
+                        writeln!(out, "{what}\t{host}:{port}\tplain http (no TLS)\tFAIL\t{e}")?;
+                    }
+                }
             }
             Upstream::Tls {
                 what,
@@ -411,6 +482,69 @@ mod tests {
         assert_eq!(hint(KexPolicy::PqOnly, &e), None);
         let e = io::Error::other("connection refused");
         assert_eq!(hint(KexPolicy::PqOnly, &e), None);
+    }
+
+    #[test]
+    fn plain_urls_off_loopback_are_refused_under_pq_only() {
+        for url in [
+            "http://agents.example.com",
+            "ws://10.0.0.5:7860/x",
+            "HTTP://box:80",
+            "http://user:secret@agents.example.com/path",
+            "http://[2001:db8::1]:7860",
+        ] {
+            let e = plain_url(KexPolicy::PqOnly, url).unwrap_err();
+            assert!(e.contains(SETTING) && e.contains("prefer-pq"), "{e}");
+            assert!(!e.contains("secret"), "{e}");
+            let w = plain_url(KexPolicy::PreferPq, url).unwrap();
+            assert!(w.is_some_and(|w| w.contains("plain HTTP")), "{url}");
+        }
+        let e = plain_url(
+            KexPolicy::PqOnly,
+            "http://user:secret@agents.example.com/path",
+        )
+        .unwrap_err();
+        assert!(e.contains("http://agents.example.com/path"), "{e}");
+        for url in [
+            "http://localhost:7860",
+            "http://127.0.0.1:7860",
+            "ws://127.1.2.3/x",
+            "http://[::1]:7860",
+            "https://agents.example.com",
+            "wss://relay.example.com",
+        ] {
+            for p in [KexPolicy::PqOnly, KexPolicy::PreferPq] {
+                assert_eq!(plain_url(p, url), Ok(None), "{url}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_check_fails_plain_http_off_loopback_under_pq_only() {
+        let ups = [
+            Upstream::PlainHttp {
+                what: "issuer".into(),
+                host: "127.0.0.1".into(),
+                port: 8080,
+            },
+            Upstream::PlainHttp {
+                what: "issuer".into(),
+                host: "idp.example.com".into(),
+                port: 80,
+            },
+        ];
+        let mut out = Vec::new();
+        assert!(!check(KexPolicy::PqOnly, &ups, &mut out).unwrap());
+        let out = String::from_utf8(out).unwrap();
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines[1], "issuer\t127.0.0.1:8080\tplain http (no TLS)");
+        assert!(
+            lines[2].starts_with("issuer\tidp.example.com:80\tplain http (no TLS)\tFAIL\t"),
+            "{out}"
+        );
+        let mut out = Vec::new();
+        assert!(check(KexPolicy::PreferPq, &ups, &mut out).unwrap());
+        assert!(String::from_utf8(out).unwrap().contains("\tWARN\t"));
     }
 
     #[test]

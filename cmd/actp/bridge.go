@@ -15,6 +15,7 @@ import (
 
 	"github.com/varops/actp/internal/bridge"
 	"github.com/varops/actp/internal/config"
+	"github.com/varops/actp/internal/tlspolicy"
 )
 
 type mapFlags []bridge.Map
@@ -68,6 +69,9 @@ func cmdBridge(args []string) error {
 		return err
 	}
 	baseURL, remote := resolveServer(cfg, server)
+	if err := checkServerURL(baseURL); err != nil {
+		return err
+	}
 	token, err := resolveToken(*tokenEnv, *tokenFile, remote)
 	if err != nil {
 		return err
@@ -106,6 +110,19 @@ func cmdBridge(args []string) error {
 		return exitError(1)
 	}
 	return err
+}
+
+// checkServerURL refuses plain HTTP off loopback under pq-only, and warns
+// about it otherwise.
+func checkServerURL(baseURL string) error {
+	warning, err := tlspolicy.CheckURL(baseURL)
+	if err != nil {
+		return err
+	}
+	if warning != "" {
+		fmt.Fprintln(os.Stderr, "actp: warning:", warning)
+	}
+	return nil
 }
 
 // resolveServer turns the part after @ into a base URL, using saved remotes.
