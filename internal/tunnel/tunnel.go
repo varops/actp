@@ -38,6 +38,8 @@ type Options struct {
 	Output io.Writer
 	// ConfigFile is the (empty) cloudflared config actp uses; default ~/.actp/state/cloudflared.yml.
 	ConfigFile string
+	// PostQuantum makes cloudflared refuse a classical key exchange to Cloudflare's edge.
+	PostQuantum bool
 }
 
 // Tunnel is a supervised cloudflared process.
@@ -128,6 +130,9 @@ func (t *Tunnel) args() []string {
 	// Our own empty config: a ~/.cloudflared/config.yml with ingress rules would
 	// otherwise route the tunnel's requests and answer them with 404.
 	base := []string{"tunnel", "--config", t.opts.ConfigFile, "--no-autoupdate"}
+	if t.opts.PostQuantum {
+		base = append(base, "--post-quantum")
+	}
 	if t.opts.Mode == "quick" {
 		return append(base, "--url", t.opts.Target)
 	}

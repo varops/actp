@@ -66,7 +66,7 @@ Everything that should last lives in the `/data` volume: the config, client toke
 | `ACTP_LISTEN` | `0.0.0.0:7860` | The server's address inside the container. |
 | `ACTP_DASHBOARD` | `0.0.0.0:7861` | The dashboard's address, or `off`. |
 | `ACTP_TERMINAL` | `on` | `off` removes the terminal from the dashboard. |
-| `ACROPOLIS_TLS_KEX` | unset (`prefer-pq` in the Go server) | Key exchange for every TLS connection actp makes or accepts: `pq-only` (X25519MLKEM768 over TLS 1.3 only) or `prefer-pq` (post-quantum first, classical fallback). Any other value refuses to start. With `pq-only`, keep `tlsmlkem=0` out of `GODEBUG`. |
+| `ACROPOLIS_TLS_KEX` | unset (`prefer-pq` in the Go server) | Key exchange for every TLS connection actp makes or accepts: `pq-only` (X25519MLKEM768 over TLS 1.3 only) or `prefer-pq` (post-quantum first, classical fallback). Any other value refuses to start. With `pq-only`, keep `tlsmlkem=0` out of `GODEBUG`, and `cloudflared` runs with `--post-quantum`. |
 | `PUID`, `PGID` | `1000` | The user and group actp and the agents run as. Set them to the owner of your mounted folders. `PUID=0` runs as root. |
 
 Agents get every other variable as it is, so API keys such as `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` or `FACTORY_API_KEY` just work. They do not get the `ACTP_*` variables.
@@ -98,5 +98,7 @@ Set `ACTP_TUNNEL=off` and publish port 7860 behind your own HTTPS reverse proxy.
 ```bash
 docker build -t actp .
 ```
+
+The image is Debian 13 (trixie). Its OpenSSL 3.5 (curl), Node.js and OpenSSH 10 all use hybrid post-quantum key exchange (X25519MLKEM768, and `mlkem768x25519-sha256` for SSH) by default. SSH host and user keys are still classical: no released OpenSSH signs with ML-DSA yet.
 
 The image installs the same pinned `cloudflared` as `actp tunnel install`, checked against the SHA-256 built into actp.

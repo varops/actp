@@ -464,3 +464,22 @@ async fn the_relay_listener_takes_a_classical_client_unless_set_to_pq_only() {
         Some(NamedGroup::X25519MLKEM768)
     );
 }
+
+#[tokio::test]
+async fn the_relay_refuses_a_machine_without_x25519mlkem768() {
+    // Admin curl may fall back on the edge listener; a device certificate
+    // over classical key exchange may not, under the ACTP hop's default.
+    let dir = scratch("kex-machine-classical");
+    let pki = Pki::new(&dir);
+    let env = start_relay(&pki, &dir).await;
+    let cert = pki.device("laptop-1", None);
+    let (got, why) =
+        machine_answer(device_tls_with(&pki, env.port, &cert, classical()).await).await;
+    assert_eq!(got, (403, "bad_device_certificate".to_string()), "{why}");
+    assert!(
+        why.contains("X25519MLKEM768") && why.contains(SETTING),
+        "{why}"
+    );
+    // Nothing was pinned by the refused session: the PQ one still gets in.
+    assert!(is(&as_machine(&pki, env.port, &cert).await, ACCEPTED));
+}

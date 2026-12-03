@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -108,6 +109,15 @@ func TestNamedTunnelTokenStaysOffTheCommandLine(t *testing.T) {
 	}
 	if _, err := Start(context.Background(), Options{Mode: "named", Binary: os.Args[0], ConfigFile: t.TempDir() + "/cf.yml"}); err == nil {
 		t.Fatal("named tunnel without token accepted")
+	}
+}
+
+func TestPostQuantumFlag(t *testing.T) {
+	for _, pq := range []bool{false, true} {
+		tun := &Tunnel{opts: Options{Mode: "quick", Target: "http://127.0.0.1:1", ConfigFile: "cf.yml", PostQuantum: pq}}
+		if got := slices.Contains(tun.args(), "--post-quantum"); got != pq {
+			t.Fatalf("PostQuantum=%v: args %v", pq, tun.args())
+		}
 	}
 }
 
