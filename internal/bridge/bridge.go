@@ -20,6 +20,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/varops/actp/internal/jsonrpc"
+	"github.com/varops/actp/internal/tlspolicy"
 	"github.com/varops/actp/internal/wire"
 )
 
@@ -411,7 +412,7 @@ func (b *bridge) dial(ctx context.Context) (*websocket.Conn, int64, error) {
 	}
 	dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	conn, resp, err := websocket.Dial(dctx, target, &websocket.DialOptions{HTTPHeader: h, Subprotocols: wire.Versions})
+	conn, resp, err := websocket.Dial(dctx, target, &websocket.DialOptions{HTTPClient: tlspolicy.Client(), HTTPHeader: h, Subprotocols: wire.Versions})
 	if err != nil {
 		if resp != nil && resp.StatusCode != http.StatusSwitchingProtocols {
 			se := &statusError{Status: resp.StatusCode}
@@ -429,7 +430,7 @@ func (b *bridge) dial(ctx context.Context) (*websocket.Conn, int64, error) {
 			}
 			return nil, 0, se
 		}
-		return nil, 0, err
+		return nil, 0, tlspolicy.Explain(err)
 	}
 	conn.SetReadLimit(16 << 20)
 	if id := resp.Header.Get(wire.HeaderLinkID); id != "" {

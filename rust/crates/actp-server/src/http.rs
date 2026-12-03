@@ -203,7 +203,10 @@ impl Acceptor for TlsAcceptor {
             Ok(Box::pin(async move {
                 let s = tokio::time::timeout(Duration::from_secs(10), tls.accept(tcp))
                     .await
-                    .map_err(|_| io::Error::other("TLS handshake timed out"))??;
+                    .map_err(|_| io::Error::other("TLS handshake timed out"))?
+                    .inspect_err(|e| {
+                        tracing::debug!(error = %actp_proto::tls::describe(e), "TLS handshake failed")
+                    })?;
                 Ok(Accepted::direct(s))
             }) as Connecting)
         })

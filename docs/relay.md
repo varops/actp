@@ -400,6 +400,33 @@ The stop's own events (`org_stop`, `org_stop_repeated`, `org_release`, `org_stop
 
 What a caller asked of a machine (which agent, which link) is inside the encryption: the machine's own audit log records it, with who the machine authenticated.
 
+## Key exchange
+
+Every TLS hop in relay mode is ACTP's own: the machine's and the caller's WSS to the relay, the caller's TLS to the machine inside the tunnel, and the relay's HTTPS to the issuer. All of them use the key exchange `ACROPOLIS_TLS_KEX` picks, read once when a program starts (`actp`, `actp-relay`, or a program embedding the libraries through `actp_proto::tls::provider()`):
+
+| Value | Key exchange | TLS versions |
+| --- | --- | --- |
+| `pq-only` (default) | X25519MLKEM768 only | 1.3 only |
+| `prefer-pq` | X25519MLKEM768 first, then X25519, P-256, P-384 | 1.3, and 1.2 where the hop allows it (the issuer; the relay and end-to-end TLS are 1.3 only anyway) |
+
+Anything else refuses to start, naming the setting and the two values. Each program logs the policy once at start (`tls.policy`, with `kex`).
+
+Under `pq-only`, a peer without X25519MLKEM768 fails the handshake, and the error says so and names the setting, for example `received fatal alert: HandshakeFailure: the peer refused the handshake, most likely because it has no post-quantum key exchange (ACROPOLIS_TLS_KEX=pq-only accepts only X25519MLKEM768 over TLS 1.3; …set ACROPOLIS_TLS_KEX=prefer-pq)`. The usual cause is TLS inspection on a corporate network: the inspecting proxy answers the handshake itself and may have no ML-KEM. Relay mode cannot work through inspection in any case (the proxy cannot present the device or caller certificate), so exempt the relay's host from inspection. For a bridge reaching a server over HTTPS through such a proxy, set `ACROPOLIS_TLS_KEX=prefer-pq` on the bridge's side.
+
+To see what a hop negotiates, run one handshake with the configuration the program ships, and nothing else (no request is sent):
+
+```
+$ actp tls-check --config ~/.actp/config.yaml        # a machine: its relay
+ACROPOLIS_TLS_KEX=pq-only
+relay	relay.example.com:443	TLSv1_3	X25519MLKEM768	OK
+
+$ actp-relay tls-check --config /etc/actp-relay/actp-relay.yaml   # the relay: its issuer
+ACROPOLIS_TLS_KEX=pq-only
+issuer	idp.example.com:443	-	-	FAIL	received fatal alert: HandshakeFailure: the peer refused the handshake, most likely because it has no post-quantum key exchange (…)
+```
+
+Each line is the upstream, the TLS version, the key exchange group, and OK or FAIL under the current setting; a plain `http://` issuer (loopback only) prints `plain http (no TLS)`. The command exits 1 if any upstream fails. A machine's check presents its device certificate if the relay asks, as the machine does; nothing follows the handshake (no WebSocket, no request).
+
 ## Org mode
 
 In org mode a machine accepts signed papers from the organization's identity service instead of actp tokens. Nobody on the way vouches for a caller, the relay included: the machine checks the papers itself. Org mode is Rust only, like relay mode, and the two are meant to be used together.

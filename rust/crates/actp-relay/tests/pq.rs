@@ -1,7 +1,8 @@
 //! Post-quantum key exchange on every hop ([`actp_proto::tls`]).
 //!
-//! Every TLS configuration ACTP ships, client and server, offers the hybrid
-//! X25519MLKEM768 first; real handshakes between them agree on it; and the
+//! Every TLS configuration ACTP ships, client and server, follows the
+//! default `ACROPOLIS_TLS_KEX=pq-only`: the hybrid X25519MLKEM768 only, TLS
+//! 1.3 only; real handshakes between them agree on it; and the
 //! device and caller certificates in use (Ed25519, ECDSA P-256 and P-384,
 //! RSA) still log in and still prove a machine end to end.
 
@@ -19,7 +20,17 @@ use rustls::NamedGroup;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 
+/// The provider's first group, after checking it follows the default
+/// policy (tests run without the setting): X25519MLKEM768 only, TLS 1.3
+/// cipher suites only.
 fn first_group(provider: &rustls::crypto::CryptoProvider) -> NamedGroup {
+    if std::env::var_os(actp_proto::tls::SETTING).is_none() {
+        let groups: Vec<NamedGroup> = provider.kx_groups.iter().map(|g| g.name()).collect();
+        assert_eq!(groups, [NamedGroup::X25519MLKEM768]);
+        for s in &provider.cipher_suites {
+            assert_eq!(s.version().version, rustls::ProtocolVersion::TLSv1_3);
+        }
+    }
     provider.kx_groups[0].name()
 }
 
@@ -94,7 +105,7 @@ async fn relay_handshake(port: u16, tls: Arc<rustls::ClientConfig>) -> NamedGrou
 }
 
 #[test]
-fn every_shipped_config_offers_post_quantum_first() {
+fn every_shipped_config_follows_the_policy() {
     let dir = scratch("pq-configs");
     let pki = Pki::new(&dir);
     let laptop = pki.device("laptop-a", None);
@@ -127,7 +138,21 @@ fn every_shipped_config_offers_post_quantum_first() {
     assert_eq!(first_group(https.crypto_provider()), pq);
     let direct = actp_client::default_tls().unwrap();
     assert_eq!(first_group(direct.crypto_provider()), pq);
-    // The relay's issuer client: see the unit test in src/issuer.rs.
+    // The relay's issuer client, as `actp-relay tls-check` reaches it.
+    let issuer = actp_relay::config::Issuer {
+        url: "https://127.0.0.1:8443".into(),
+        ca: Some(pki.dir.join("relay-ca.pem")),
+        headers: Default::default(),
+        paths: vec!["/v1/x".into()],
+        rate: actp_relay::config::Rate::default(),
+        timeout_seconds: 5,
+    };
+    match actp_relay::issuer::tls_check_target(&issuer).unwrap() {
+        actp_proto::tls::Upstream::Tls { config, .. } => {
+            assert_eq!(first_group(config.crypto_provider()), pq)
+        }
+        actp_proto::tls::Upstream::PlainHttp { .. } => panic!("https issuer listed as plain"),
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

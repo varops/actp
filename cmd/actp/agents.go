@@ -17,6 +17,7 @@ import (
 	"github.com/varops/actp/internal/agentproc"
 	"github.com/varops/actp/internal/config"
 	"github.com/varops/actp/internal/server"
+	"github.com/varops/actp/internal/tlspolicy"
 )
 
 func cmdAgents(args []string) error {
@@ -40,7 +41,7 @@ func cmdAgents(args []string) error {
 	if err != nil {
 		return err
 	}
-	client, err := api.NewClientWithResponses(baseURL, api.WithRequestEditorFn(func(ctx context.Context, req *http.Request) error {
+	client, err := api.NewClientWithResponses(baseURL, api.WithHTTPClient(tlspolicy.Client()), api.WithRequestEditorFn(func(ctx context.Context, req *http.Request) error {
 		req.Header.Set("Authorization", "Bearer "+token)
 		return nil
 	}))
@@ -51,7 +52,7 @@ func cmdAgents(args []string) error {
 	defer cancel()
 	resp, err := client.ListAgentsWithResponse(ctx)
 	if err != nil {
-		return err
+		return tlspolicy.Explain(err)
 	}
 	if resp.JSON200 == nil {
 		return fmt.Errorf("server answered HTTP %d: %s", resp.StatusCode(), strings.TrimSpace(string(resp.Body)))

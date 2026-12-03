@@ -188,6 +188,7 @@ For fleets of laptops, the Rust build can run without listening at all: each mac
 | Tunnel "not reachable yet" | Wait a minute. If it lasts, see `~/.actp/logs/cloudflared.log`. |
 | "no such host" after a while | Your computer cached "not found": `sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder` on macOS. |
 | An agent shows `auth_required` | Log that agent in on the server machine (for example `claude /login`). |
+| An error naming `ACROPOLIS_TLS_KEX` | The other side, or TLS inspection on your network, has no post-quantum key exchange. Set `ACROPOLIS_TLS_KEX=prefer-pq` on this side (see Security). In relay mode, `actp tls-check` shows what the relay negotiates. |
 | Something else | `~/.actp/logs/actp.log` (the app) and `actp doctor`. |
 
 A quick check that a server answers:
@@ -205,6 +206,7 @@ It should print `{"ok":true}`.
 - Tokens are stored as hashes on the server and in the OS keychain on clients. They never go on a command line.
 - On a desktop, the dashboard only listens on `127.0.0.1` and only opens through a one-time link. In Docker it asks for a password instead.
 - The dashboard terminal is a shell on the agent machine. It is off on desktops unless you set `dashboard: {terminal: true}` in the config.
+- **Post-quantum key exchange only.** Every TLS connection actp opens or accepts (HTTPS with `tls_cert`, the bridge, `actp agents`, the dashboard's remotes, and in the Rust build the relay and the end-to-end TLS through it) uses the hybrid X25519MLKEM768 over TLS 1.3 and nothing else, so traffic recorded today cannot be decrypted later with a quantum computer. That is `ACROPOLIS_TLS_KEX=pq-only`, the default. If one side cannot (an old server, or a corporate network whose TLS inspection cannot do post-quantum key exchange), set `ACROPOLIS_TLS_KEX=prefer-pq` on the side that must connect: X25519MLKEM768 first, the classical key exchanges and TLS 1.2 as fallback. Any other value refuses to start. The cloudflared download from GitHub keeps Go's defaults: GitHub has no post-quantum key exchange yet, and it is not an actp connection.
 
 ## Commands
 

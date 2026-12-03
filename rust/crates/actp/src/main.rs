@@ -23,7 +23,12 @@ Usage:
   actp serve [--config FILE]
   actp <agent>@<server> [options]        bridge to a remote agent
   actp bridge <agent>@<server> [options]
+  actp tls-check [--config FILE]         one TLS handshake to the relay: version, key exchange, OK/FAIL
   actp version
+
+Environment:
+  ACROPOLIS_TLS_KEX    pq-only (default): post-quantum key exchange only, TLS 1.3 only
+                       prefer-pq: post-quantum first, classical fallback
 
 Bridge options:
   --token-env NAME     read the token from this environment variable
@@ -72,8 +77,16 @@ async fn run(args: Vec<String>) -> Result<(), Exit> {
         print!("{USAGE}");
         return Err(Exit(2, None));
     };
+    if !matches!(
+        cmd.as_str(),
+        "version" | "--version" | "-v" | "help" | "-h" | "--help"
+    ) {
+        // An unknown key exchange setting refuses to start, never a default.
+        actp_proto::tls::policy().map_err(fail)?;
+    }
     match cmd.as_str() {
         "serve" | "server" => cmd_serve(rest).await,
+        "tls-check" => cmd_tls_check(rest).await,
         "bridge" => cmd_bridge(rest).await,
         "version" | "--version" | "-v" => {
             println!("actp {VERSION}");
@@ -254,6 +267,7 @@ async fn cmd_bridge(args: &[String]) -> Result<(), Exit> {
             .with_max_level(tracing::Level::DEBUG)
             .try_init();
     }
+    actp_proto::tls::init().map_err(fail)?;
 
     // A signal counts as the client leaving: stdin ends and the bridge says bye.
     let (stdin_r, mut stdin_w) = tokio::io::duplex(64 << 10);
@@ -462,6 +476,7 @@ async fn cmd_serve(args: &[String]) -> Result<(), Exit> {
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .try_init();
+    actp_proto::tls::init().map_err(fail)?;
     if sc.org.is_some() {
         return Err(fail(
             "org mode needs a papers verifier for the organization's identity service; `actp serve` has none, so org mode runs only inside a program that supplies one",
@@ -599,6 +614,24 @@ async fn cmd_serve(args: &[String]) -> Result<(), Exit> {
 }
 
 /// Refuses plain HTTP on a public address unless told it sits behind a TLS proxy.
+/// One TLS handshake to each upstream the server's config reaches (the
+/// relay, in relay mode), with the configuration the server ships; exits 1
+/// when one fails under the key exchange policy.
+async fn cmd_tls_check(args: &[String]) -> Result<(), Exit> {
+    let f = Flags::parse(args, &["config"], &[])?;
+    let cfg = Config::load(f.get("config").map(PathBuf::from).as_deref())?;
+    let policy = actp_proto::tls::policy().map_err(fail)?;
+    let mut upstreams = Vec::new();
+    if let Some(r) = cfg.server.as_ref().and_then(|s| s.relay.as_ref()) {
+        upstreams.push(actp_server::relay::tls_check_target(r)?);
+    }
+    let ok = tokio::task::spawn_blocking(move || {
+        actp_proto::tls::check(policy, &upstreams, &mut std::io::stdout().lock())
+    })
+    .await??;
+    if ok { Ok(()) } else { Err(Exit(1, None)) }
+}
+
 fn check_listen(sc: &config::Server) -> Result<(), Exit> {
     let host = match sc.listen.rsplit_once(':') {
         Some((h, _)) => h.trim_start_matches('[').trim_end_matches(']'),

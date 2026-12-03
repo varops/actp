@@ -652,7 +652,8 @@ impl Bridge {
             }
             Ok(Err(e)) => {
                 return Err(Error::Other(format!(
-                    "failed to WebSocket dial {reached}: {e}"
+                    "failed to WebSocket dial {reached}: {}",
+                    actp_proto::tls::describe(&e)
                 )));
             }
             Ok(Ok(Ok(x))) => x,
@@ -729,7 +730,8 @@ impl Bridge {
             }
             Err(e) => {
                 return Err(Error::Other(format!(
-                    "failed to reach the relay at {url}: {e}"
+                    "failed to reach the relay at {url}: {}",
+                    actp_proto::tls::describe(&e)
                 )));
             }
         };
@@ -745,8 +747,9 @@ impl Bridge {
             .await
             .map_err(|e| {
                 Error::Other(format!(
-                    "TLS to machine {} through the relay failed: {e}",
-                    route.machine
+                    "TLS to machine {} through the relay failed: {}",
+                    route.machine,
+                    actp_proto::tls::describe(&e)
                 ))
             })?;
         if tls.get_ref().1.alpn_protocol() != Some(actp_proto::e2e::ALPN) {
