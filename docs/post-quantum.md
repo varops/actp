@@ -73,5 +73,5 @@ gh attestation verify oci://ghcr.io/varops/actp:<version> --repo varops/actp
 - **Public certificates.** Cloudflare's tunnel certificates and any WebPKI certificate you use with `tls_cert` are RSA or ECDSA. Public CAs do not issue ML-DSA yet.
 - **The Go build's certificates.** The Go server and clients check certificates against the system trust store, which holds classical roots only.
 - **Sigstore signatures** on releases use ECDSA P-256. There is no post-quantum code signing yet. Apple and Windows code signing are not set up.
-- **SSH keys.** No released OpenSSH has ML-DSA host or user keys. The SSH key exchange in the image is post-quantum.
+- **SSH keys in the image.** OpenSSH 10.5 and later have hybrid `ssh-mldsa44-ed25519` host and user keys, but Debian 13 ships OpenSSH 10.0, so keys in the image are classical. The SSH key exchange in the image is post-quantum.
 - **The dashboard** is plain HTTP. Keep it on loopback or behind your own HTTPS proxy.

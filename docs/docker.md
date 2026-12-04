@@ -99,6 +99,6 @@ Set `ACTP_TUNNEL=off` and publish port 7860 behind your own HTTPS reverse proxy.
 docker build -t actp .
 ```
 
-The image is Debian 13 (trixie). Its OpenSSL 3.5 (curl), Node.js and OpenSSH 10 all use hybrid post-quantum key exchange (X25519MLKEM768, and `mlkem768x25519-sha256` for SSH) by default. SSH host and user keys are still classical: no released OpenSSH signs with ML-DSA yet.
+The image is Debian 13 (trixie). Its OpenSSL 3.5 (curl), Node.js and OpenSSH 10 all use hybrid post-quantum key exchange (X25519MLKEM768, and `mlkem768x25519-sha256` for SSH) by default. SSH host and user keys in the image are still classical: hybrid `ssh-mldsa44-ed25519` keys need OpenSSH 10.5 or later, and Debian 13 ships 10.0.
 
 The image installs the same pinned `cloudflared` as `actp tunnel install`, checked against the SHA-256 built into actp.
