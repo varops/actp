@@ -51,7 +51,7 @@ The list is small and generic. There is no tool per agent: that fills the caller
 | `task_wait` | `task_id`, `timeout_seconds` | `state`, then the result or a progress note. |
 | `task_cancel` | `task_id` | `state`. |
 | `task_transcript` | `task_id`, `cursor?`, `detail` (`messages`, `tools`, `full`) | A page of events and the next cursor. |
-| `task_reply` | `task_id`, `request_id`, `answer` | Answers a waiting permission prompt or question. Only in `app` and `caller` modes (section 5). |
+| `task_reply` | `task_id`, `request_id`, `answer` | Answers a waiting permission prompt or question. App-only: the MCP App calls it, the model never sees it (section 5). |
 
 **Mapping to ACP:**
 
@@ -65,18 +65,18 @@ The list is small and generic. There is no tool per agent: that fills the caller
 
 ## 5. Permission prompts
 
-If the model that sent a job can approve that job's actions, the approval means nothing. So the calling model does not approve by default.
+If the model that sent a job can approve that job's actions, the approval means nothing. So the calling model never approves.
 
-The server's agent setting (`forward`, `auto_allow`, `auto_deny`) applies first, as today. Prompts it forwards reach `actp mcp`, which handles them by `mcp.permissions`:
+`mcp.permissions` takes the same values as the server's agent setting, plus `app`. The server's setting applies first, as today; prompts it forwards reach `actp mcp`, which handles them like this:
 
-| Mode | What happens |
+| Value | What happens |
 | --- | --- |
-| `deny` (default) | Every forwarded prompt is answered with the deny option, or `cancelled` when there is none. Audited. |
-| `app` | The prompt shows as buttons in the MCP App (section 7). A person clicks. `task_reply` is app-only, so the model cannot call it. Falls back to `elicit`, then `deny`, when the host has no app support. |
-| `elicit` | The prompt goes to the caller's user through MCP elicitation. Falls back to `deny` when the client does not support it. |
-| `caller` | The calling agent sees `needs_input` and answers with `task_reply`. Must be turned on on purpose. |
+| `auto_deny` (default) | Every prompt is answered with the deny option, or `cancelled` when there is none. Audited. |
+| `auto_allow` | Every prompt is answered with the allow option. Audited. Same risk as on the server: nobody looks. |
+| `forward` | The prompt goes to the host's user through MCP elicitation, the closest thing MCP has to an ACP client showing a prompt. Falls back to `auto_deny` when the host does not support elicitation. |
+| `app` | The prompt shows as buttons in the MCP App (section 7). A person clicks. Falls back to `forward`, then `auto_deny`, when the host has no app support. |
 
-A prompt nobody answers within `prompt_timeout` is answered with `cancelled`, so the task does not hang.
+While a prompt waits, the task state is `needs_input`. A prompt nobody answers within `prompt_timeout` is answered with `cancelled`, so the task does not hang.
 
 ## 6. Webhooks
 
@@ -129,7 +129,7 @@ In `~/.actp/actp.yaml`, next to `remotes`:
 ```yaml
 mcp:
   agents: [claude@workstation, codex@workstation]   # empty: every agent in saved remotes
-  permissions: deny          # deny | app | elicit | caller
+  permissions: auto_deny     # forward | auto_allow | auto_deny | app
   max_concurrent: 4
   max_depth: 2
   default_wait: 50s          # under common client timeouts
@@ -151,7 +151,7 @@ tokens:
 ## 11. Open points
 
 - **Depth per session.** Carry it on the wire (a field on link open) instead of a process env var, since agent processes are shared.
-- **Webhook on `needs_input`.** With only `done`, a task waiting for an answer in `caller` mode is not pinged. Option: the same payload with `"event": "needs_input"`. It exposes nothing new.
+- **Webhook on `needs_input`.** With only `done`, a caller is not told when a task waits for a person in `forward` or `app` mode. Option: the same payload with `"event": "needs_input"`. It exposes nothing new.
 - **Progress notifications.** Streaming partial output as MCP progress. Easy to add, but clients handle it unevenly.
 - **OAuth** for the phase 2 endpoint, so claude.ai and ChatGPT connectors work without pasting a token.
 - **Budgets.** Spending or time caps per task and per token (see "Room for later" in `design.md`).
