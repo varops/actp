@@ -7,7 +7,7 @@ description: Hand work to a coding agent on another machine (Claude Code, Codex,
 
 The actp MCP server lets you send a task to a coding agent that runs on another machine. That agent works on its own machine, with its own files, tools and logins. You get back its final answer and a short summary of what it did.
 
-Status: written against the draft spec in `docs/mcp.md`. Tool names and fields may still change.
+Matches `actp mcp` as built (phase 1 of `docs/mcp.md`).
 
 ## The tools
 
@@ -25,7 +25,7 @@ Status: written against the draft spec in `docs/mcp.md`. Tool names and fields m
 2. **Pick the workspace.** Workspaces are named `actp://name`. Use the one the user means. If you are not sure, ask; do not guess between two repos.
 3. **Write a prompt that stands alone.** The remote agent has none of your context. It has not seen this conversation, your files or the user's goal. See "Writing the prompt" below.
 4. **Start it.** Call `task_start` with `agent`, `workspace` and `prompt`. Set `wait_seconds` (up to about 50) for quick tasks, so the result can come back in the same call.
-5. **Wait for it.** While the state is `running`, call `task_wait` with `timeout_seconds` of about 50. Repeat. Long tasks take 10–30 minutes; that is normal. Between waits, tell the user briefly that the task is still running, or do other useful work.
+5. **Wait for it.** While the state is `running`, call `task_wait` with `timeout_seconds` of about 50. It returns early when the state changes. Repeat. Long tasks take 10–30 minutes; that is normal. Between waits, tell the user briefly that the task is still running, or do other useful work.
 6. **Use the result.** Read the final message and the summary (files changed, tool calls, time). Check it against what the user asked for. Report back in your own words, and say which agent and machine did the work.
 
 ## Writing the prompt

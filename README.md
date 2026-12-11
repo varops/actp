@@ -165,6 +165,18 @@ Useful bridge options:
 
 The server also accepts a URL directly: `actp droid@https://agents.example.com --token-env ACTP_TOKEN`.
 
+## Use it from an MCP client
+
+Most agents speak MCP, not ACP. `actp mcp` is an MCP server that lets them hand tasks to your remote agents: Claude Code can send a job to Codex on your workstation, a bot can send one to Claude, and so on. It uses your saved remotes.
+
+```bash
+claude mcp add actp -- actp mcp
+```
+
+The calling agent gets five tools: `agents_list`, `task_start`, `task_wait`, `task_cancel` and `task_transcript`. Hosts that show MCP Apps also get a live task view with buttons for permission prompts. Tasks run in the background, so long turns do not hit tool-call timeouts. Permission prompts are denied by default; set `mcp.permissions` to `forward` to ask the person in the host, or `app` for the task view. Hosted callers can pass a signed webhook and get a ping when a task ends.
+
+Give the calling agent the skill in [`skills/actp`](skills/actp/SKILL.md) so it knows how to write a good handoff. Everything else is in [`docs/mcp.md`](docs/mcp.md).
+
 ## How it behaves
 
 - **The network drops:** the agent keeps working. The bridge reconnects in the background and receives everything it missed. A permission prompt waits for you.

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,7 +25,42 @@ type Config struct {
 	// RemotesFile holds remotes saved by `actp remote`, apart from this hand-edited file.
 	RemotesFile string    `yaml:"remotes_file"`
 	Dashboard   Dashboard `yaml:"dashboard"`
-	path        string
+	// MCP configures `actp mcp`, the MCP door to remote agents (docs/mcp.md).
+	MCP  MCP `yaml:"mcp"`
+	path string
+}
+
+// MCP configures `actp mcp`.
+type MCP struct {
+	// Agents lists the agents offered, as agent@remote. Empty means every
+	// agent of every saved remote.
+	Agents []string `yaml:"agents"`
+	// Permissions handles permission prompts the server forwards:
+	// auto_deny (default), auto_allow, forward (MCP elicitation) or app.
+	Permissions   string   `yaml:"permissions"`
+	MaxConcurrent int      `yaml:"max_concurrent"`
+	MaxDepth      int      `yaml:"max_depth"`
+	DefaultWait   Duration `yaml:"default_wait"`
+	KeepFinished  Duration `yaml:"keep_finished"`
+	PromptTimeout Duration `yaml:"prompt_timeout"`
+	// Webhooks allows task_start with a webhook. Nil means on.
+	Webhooks *bool `yaml:"webhooks"`
+	// WebhookHosts limits webhook URLs to these host names. Empty means any
+	// public HTTPS host.
+	WebhookHosts []string `yaml:"webhook_hosts"`
+}
+
+// DepthEnv is the variable that counts how deep a chain of delegated agents is.
+const DepthEnv = "ACTP_DEPTH"
+
+// Depth is this process's place in a chain of delegated agents: 0 when
+// nothing delegated to it.
+func Depth() int {
+	n, err := strconv.Atoi(strings.TrimSpace(os.Getenv(DepthEnv)))
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
 }
 
 // Dashboard holds settings of the local dashboard.
@@ -235,6 +271,25 @@ func (c *Config) finish() error {
 		c.RemotesFile = filepath.Join(Dir(), "remotes.yaml")
 	}
 	c.RemotesFile = ExpandHome(c.RemotesFile)
+	m := &c.MCP
+	if m.Permissions == "" {
+		m.Permissions = "auto_deny"
+	}
+	if m.MaxConcurrent == 0 {
+		m.MaxConcurrent = 4
+	}
+	if m.MaxDepth == 0 {
+		m.MaxDepth = 2
+	}
+	if m.DefaultWait == 0 {
+		m.DefaultWait = Duration(50 * time.Second)
+	}
+	if m.KeepFinished == 0 {
+		m.KeepFinished = Duration(time.Hour)
+	}
+	if m.PromptTimeout == 0 {
+		m.PromptTimeout = Duration(10 * time.Minute)
+	}
 	if c.Server == nil {
 		return nil
 	}
@@ -406,6 +461,18 @@ func (c *Config) Validate() error {
 			errs = append(errs, fmt.Errorf("remote %q is defined twice", r.Name))
 		}
 		remotes[r.Name] = true
+	}
+	m := c.MCP
+	if !oneOf(m.Permissions, "auto_deny", "auto_allow", "forward", "app") {
+		errs = append(errs, fmt.Errorf("mcp.permissions must be auto_deny, auto_allow, forward or app, got %q", m.Permissions))
+	}
+	for _, a := range m.Agents {
+		if agent, remote, ok := strings.Cut(a, "@"); !ok || agent == "" || remote == "" {
+			errs = append(errs, fmt.Errorf("mcp.agents: expected agent@remote, got %q", a))
+		}
+	}
+	if m.MaxConcurrent < 0 || m.MaxDepth < 0 {
+		errs = append(errs, errors.New("mcp.max_concurrent and mcp.max_depth must not be negative"))
 	}
 	return errors.Join(errs...)
 }

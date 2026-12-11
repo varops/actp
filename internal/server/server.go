@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -118,6 +119,9 @@ func New(cfg *config.Server, opts Options) (*Server, error) {
 		}
 	}
 	s.opts.BaseEnv = agentproc.AppendPath(s.opts.BaseEnv, config.AgentBinDir())
+	// Agents started here are one step deeper in a chain of delegated agents,
+	// so `actp mcp` run by one of them can stop runaway loops (docs/mcp.md).
+	s.opts.BaseEnv = agentproc.BuildEnv(s.opts.BaseEnv, map[string]string{config.DepthEnv: strconv.Itoa(config.Depth() + 1)}, nil)
 	for _, a := range cfg.Agents {
 		s.status[a.ID] = &agentStatus{Status: string(api.Unknown)}
 	}
