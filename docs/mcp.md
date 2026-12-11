@@ -38,7 +38,7 @@ An agent turn can take 20 minutes. Many MCP clients give up on a tool call after
 - A caller can also pass a `webhook` and get a ping when the task ends (section 6).
 - When the client supports MCP's task-augmented tool calls, `task_start` supports them too. The start and wait tools stay as the fallback that works everywhere.
 
-Task states: `running`, `needs_input`, `done`, `failed`, `cancelled`.
+Task states: `running`, `waiting`, `done`, `failed`, `cancelled`.
 
 ## 4. Tools
 
@@ -76,23 +76,28 @@ If the model that sent a job can approve that job's actions, the approval means 
 | `forward` | The prompt goes to the host's user through MCP elicitation, the closest thing MCP has to an ACP client showing a prompt. Falls back to `auto_deny` when the host does not support elicitation. |
 | `app` | The prompt shows as buttons in the MCP App (section 7). A person clicks. Falls back to `forward`, then `auto_deny`, when the host has no app support. |
 
-While a prompt waits, the task state is `needs_input`. A prompt nobody answers within `prompt_timeout` is answered with `cancelled`, so the task does not hang.
+While a prompt waits, the task state is `waiting`. A prompt nobody answers within `prompt_timeout` is answered with `cancelled`, so the task does not hang.
 
 ## 6. Webhooks
 
-Optional. `task_start` takes `webhook: { url, secret? }`. When the task ends (`done`, `failed` or `cancelled`), actp POSTs:
+Optional. `task_start` takes `webhook: { url, secret? }`. actp POSTs a ping with one of two events:
 
 ```json
 { "event": "done", "task_id": "t_3f9a…" }
 ```
 
-That is the whole payload. `done` means "the task has ended", whatever the outcome. The caller fetches the state and result with `task_wait`. Nothing important leaves in the ping.
+| Event | When |
+| --- | --- |
+| `done` | The task has ended, whatever the outcome (`done`, `failed` or `cancelled`). Sent once. |
+| `waiting` | The task needs input to continue: a permission prompt or question waits for a person (`forward` or `app` mode). Sent each time the task starts waiting. |
+
+That is the whole payload. The caller fetches the state, the result or what the task waits for with `task_wait`. Nothing important leaves in the ping.
 
 - **Who sends it.** Phase 1: `actp mcp`. Phase 2: the server.
 - **Who can receive it.** A caller on a laptop usually has no public URL. Webhooks are mainly for hosted callers; polling stays the default.
 - **No SSRF.** HTTPS only. No private, loopback or link-local addresses, checked after DNS resolution and again on each redirect (or no redirects at all). An optional per-token allowlist of hosts (`webhook_hosts`).
 - **Signed.** With a `secret` (from `task_start` or stored on the token), each request carries `X-Actp-Signature: sha256=<HMAC of timestamp.body>` and `X-Actp-Timestamp`. Receivers reject old timestamps.
-- **Retries.** Up to 5 with backoff over about 10 minutes. `task_id` is the idempotency key; a receiver may get the same ping twice.
+- **Retries.** Up to 5 with backoff over about 10 minutes. A receiver may get the same ping twice. A ping is only a hint to check: the state from `task_wait` is what counts.
 - **MCP.** MCP tasks use polling today. If MCP adds push notifications for tasks, actp maps this to them and keeps the webhook for callers that need it.
 
 ## 7. MCP Apps
@@ -151,7 +156,6 @@ tokens:
 ## 11. Open points
 
 - **Depth per session.** Carry it on the wire (a field on link open) instead of a process env var, since agent processes are shared.
-- **Webhook on `needs_input`.** With only `done`, a caller is not told when a task waits for a person in `forward` or `app` mode. Option: the same payload with `"event": "needs_input"`. It exposes nothing new.
 - **Progress notifications.** Streaming partial output as MCP progress. Easy to add, but clients handle it unevenly.
 - **OAuth** for the phase 2 endpoint, so claude.ai and ChatGPT connectors work without pasting a token.
 - **Budgets.** Spending or time caps per task and per token (see "Room for later" in `design.md`).
