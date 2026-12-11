@@ -103,6 +103,7 @@ actp token generate                      print a new token without saving it (fo
 actp remote add <name> <url> [--token-stdin | --token-env NAME | --token-file PATH]
 actp remote list | remove <name>
 actp agents <server>                     list agents on a server
+actp mcp [--log-file F]                  MCP server over stdio: MCP clients hand tasks to remote agents (docs/mcp.md)
 actp tunnel install                      download the pinned cloudflared into ~/.actp/bin
 actp doctor                              check agent commands, probe agents, check remotes
 actp container                           run in the Docker image, set up from environment variables (docs/docker.md)
@@ -411,7 +412,7 @@ One app with a server section and a remotes section.
 
 ## 7. Room for later
 
-- **MCP door** so MCP clients can use remote agents: draft spec in [`mcp.md`](mcp.md).
+- **MCP door, phase 2:** an `/mcp` endpoint on the server for hosted MCP clients (`docs/mcp.md`). Phase 1, `actp mcp`, is built.
 - **Official ACP web transport** as an extra door on the server, so third-party clients connect without the bridge. Possibly also as the internal wire, once stable.
 - **Go client package** for apps that want actp in-process instead of spawning the bridge. Public only once its API is settled.
 - **Load balancing and failover** in the bridge: a saved remote can list several servers.
@@ -484,6 +485,7 @@ What v0.1.0 does:
 - **Tunnel:** quick and named Cloudflare tunnels supervised by `actp serve`. `cloudflared` runs with its own empty config, so a `~/.cloudflared/config.yml` cannot take the tunnel over. `cloudflared` can be downloaded with a checksum pinned in actp. The server checks its own public URL (resolving through 1.1.1.1, after a short wait) and reports whether it is reachable. `cloudflared`'s output is kept in `~/.actp/logs/cloudflared.log`.
 - **Desktop:** a local dashboard with a server tab (setup from scratch, agents, folders, client tokens with revoke, connections, tunnel status) and a bridge tab (remotes with edit, the agents each offers, commands to copy, installing the `actp` command). It listens on loopback only and needs a one-time link, a session cookie, the right `Host` and a custom header on writes. A menu bar app (`actp.app` on macOS, tray builds for Linux and Windows) with start at login. The app logs to `~/.actp/logs/actp.log`.
 - **Docker (after v0.1.0):** an image with actp, Node.js and `cloudflared`, but no agents. `actp container` sets it up from environment variables and installs the agents named in `ACTP_AGENTS`. The dashboard there has a password, an agent installer and a terminal. See `docs/docker.md`.
+- **MCP door (after v0.1.1):** `actp mcp`, a stdio MCP server with async tasks, follow-ups, permission modes (`auto_deny`, `auto_allow`, `forward` through elicitation, `app`), signed webhooks, an MCP App task view and a depth limit. `actp serve` starts agents with `ACTP_DEPTH` one higher than its own. See `docs/mcp.md` and the Agent Skill in `skills/actp`.
 - **Release:** CI on Linux, macOS and Windows, including building `actp.app` on a Mac runner. Tagging `v*` builds every platform into a draft GitHub release.
 - **Checked with real agents:** a full prompt with Droid through a quick tunnel, from one Mac to another (thinking, answer, stop reason). Handshakes and sessions with the Claude, OpenCode and Grok adapters (`docs/agents.md`).
 

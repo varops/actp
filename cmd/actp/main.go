@@ -4,6 +4,7 @@
 //	actp <agent>@<server> [options]    bridge: a local stdio ACP agent backed by a remote one
 //	actp token create|list|revoke      manage client tokens
 //	actp agents <server>               list the agents a server offers
+//	actp mcp                           MCP server: hand tasks to remote agents
 //	actp doctor                        check agents and config
 //	actp version
 package main
@@ -39,6 +40,7 @@ Usage:
   actp remote list
   actp remote remove NAME
   actp agents <server> [--token-env NAME | --token-file PATH]
+  actp mcp [--config FILE] [--log-file FILE]  MCP server for remote agents (docs/mcp.md)
   actp tunnel install                    download the pinned cloudflared into ~/.actp/bin
   actp doctor [--config FILE]
   actp container                         run in the Docker image (see "actp container -h")
@@ -95,6 +97,8 @@ func run(args []string) error {
 		return cmdToken(rest)
 	case "agents":
 		return cmdAgents(rest)
+	case "mcp":
+		return cmdMCP(rest)
 	case "remote":
 		return cmdRemote(rest)
 	case "tunnel":

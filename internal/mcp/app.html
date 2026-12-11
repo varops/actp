@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>actp task</title>
+<style>
+  :root { color-scheme: light dark; --fg: #1d1d1f; --muted: #6e6e73; --bg: transparent; --card: rgba(127,127,127,.08); --line: rgba(127,127,127,.25); --accent: #0a66d8; --ok: #1a7f37; --bad: #c62828; --warn: #a15c00; }
+  @media (prefers-color-scheme: dark) { :root { --fg: #f2f2f2; --muted: #a1a1a6; --accent: #5aa2ff; --ok: #4ac26b; --bad: #ff6b6b; --warn: #f0b429; } }
+  :root[data-theme="dark"] { --fg: #f2f2f2; --muted: #a1a1a6; --accent: #5aa2ff; --ok: #4ac26b; --bad: #ff6b6b; --warn: #f0b429; }
+  :root[data-theme="light"] { --fg: #1d1d1f; --muted: #6e6e73; --accent: #0a66d8; --ok: #1a7f37; --bad: #c62828; --warn: #a15c00; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 12px; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--fg); background: var(--bg); }
+  header { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .agent { font-weight: 600; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .badge { font-size: 12px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); }
+  .running { color: var(--accent); } .waiting { color: var(--warn); } .done { color: var(--ok); } .failed, .cancelled { color: var(--bad); }
+  .spacer { flex: 1; }
+  button { font: inherit; padding: 4px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--card); color: var(--fg); cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  #ask { margin: 10px 0; padding: 10px; border: 1px solid var(--warn); border-radius: 8px; }
+  #ask .q { margin-bottom: 8px; }
+  #ask .opts { display: flex; gap: 6px; flex-wrap: wrap; }
+  #log { margin-top: 10px; max-height: 420px; overflow-y: auto; border-top: 1px solid var(--line); }
+  .ev { padding: 6px 0; border-bottom: 1px solid var(--line); white-space: pre-wrap; word-break: break-word; }
+  .ev.prompt { color: var(--muted); }
+  .ev.tool_call, .ev.tool_update, .ev.permission { font-size: 12px; color: var(--muted); }
+  .ev.thought { font-size: 12px; color: var(--muted); font-style: italic; }
+  #summary { margin-top: 10px; font-size: 13px; }
+  #summary ul { margin: 4px 0 0; padding-left: 18px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <span class="agent" id="agent">actp task</span>
+  <span class="muted" id="where"></span>
+  <span class="badge" id="state">starting</span>
+  <span class="muted" id="elapsed"></span>
+  <span class="spacer"></span>
+  <button id="stop" hidden>Stop</button>
+</header>
+<div id="ask" hidden>
+  <div class="q" id="question"></div>
+  <div class="opts" id="options"></div>
+</div>
+<div id="log"></div>
+<div id="summary" hidden></div>
+<script>
+(() => {
+  "use strict";
+  let nextId = 1, taskId = null, cursor = "0", state = "", polling = false, answered = null;
+  const waiting = new Map();
+  const $ = (id) => document.getElementById(id);
+
+  function send(msg) { window.parent.postMessage(Object.assign({ jsonrpc: "2.0" }, msg), "*"); }
+  function request(method, params) {
+    const id = nextId++;
+    send({ id, method, params });
+    return new Promise((resolve, reject) => {
+      waiting.set(id, { resolve, reject });
+      setTimeout(() => { if (waiting.delete(id)) reject(new Error("timeout")); }, 30000);
+    });
+  }
+  function notify(method, params) { send({ method, params }); }
+  async function tool(name, args) {
+    const r = await request("tools/call", { name, arguments: args });
+    if (r && r.isError) throw new Error(text(r));
+    return data(r);
+  }
+  function text(r) { return ((r && r.content) || []).filter((c) => c.type === "text").map((c) => c.text).join("\n"); }
+  function data(r) {
+    if (!r) return null;
+    if (r.structuredContent) return r.structuredContent;
+    try { return JSON.parse(text(r)); } catch { return null; }
+  }
+
+  window.addEventListener("message", (e) => {
+    if (e.source !== window.parent) return;
+    const m = e.data;
+    if (!m || m.jsonrpc !== "2.0") return;
+    if (m.id !== undefined && !m.method) {
+      const w = waiting.get(m.id);
+      if (!w) return;
+      waiting.delete(m.id);
+      m.error ? w.reject(new Error(m.error.message)) : w.resolve(m.result);
+      return;
+    }
+    if (m.method === "ui/notifications/tool-result") onResult(m.params);
+    if (m.method === "ui/notifications/host-context-changed") theme(m.params);
+    if (m.method === "ui/resource-teardown" && m.id !== undefined) send({ id: m.id, result: {} });
+  });
+
+  function theme(ctx) { if (ctx && ctx.theme) document.documentElement.dataset.theme = ctx.theme; }
+
+  function onResult(result) {
+    const d = data(result);
+    if (!d || !d.task_id) { if (result && result.isError) $("state").textContent = text(result); return; }
+    if (taskId && taskId !== d.task_id) return;
+    taskId = d.task_id;
+    show(d);
+    if (!polling) poll();
+  }
+
+  function show(d) {
+    state = d.state;
+    $("agent").textContent = d.agent || "actp task";
+    $("where").textContent = d.workspace || "";
+    $("state").textContent = d.state;
+    $("state").className = "badge " + d.state;
+    $("elapsed").textContent = d.elapsed_seconds != null ? Math.round(d.elapsed_seconds) + " s" : "";
+    const active = d.state === "running" || d.state === "waiting";
+    $("stop").hidden = !active;
+    const w = d.waiting_for;
+    $("ask").hidden = !w;
+    if (w && answered !== w.request_id) {
+      $("question").textContent = "The agent asks for permission: " + w.title;
+      const box = $("options");
+      box.replaceChildren();
+      for (const o of w.options) {
+        const b = document.createElement("button");
+        b.textContent = o.name;
+        if (o.kind === "allow_once") b.className = "primary";
+        b.onclick = () => reply(w.request_id, o.id);
+        box.appendChild(b);
+      }
+    }
+    if (!active && d.summary) {
+      const s = $("summary");
+      s.hidden = false;
+      s.replaceChildren();
+      const head = document.createElement("div");
+      head.textContent = `${d.state}${d.stop_reason ? " (" + d.stop_reason + ")" : ""} · ${d.summary.tool_calls} tool calls · ${Math.round(d.summary.duration_seconds)} s`;
+      s.appendChild(head);
+      if (d.error) { const e = document.createElement("div"); e.className = "failed"; e.textContent = d.error; s.appendChild(e); }
+      if (d.summary.files_changed.length) {
+        const ul = document.createElement("ul");
+        for (const f of d.summary.files_changed) { const li = document.createElement("li"); li.textContent = f; ul.appendChild(li); }
+        s.appendChild(ul);
+      }
+    }
+    size();
+  }
+
+  async function reply(requestId, answer) {
+    answered = requestId;
+    for (const b of $("options").children) b.disabled = true;
+    try { await tool("task_reply", { task_id: taskId, request_id: requestId, answer }); }
+    catch (e) { $("question").textContent = "Could not answer: " + e.message; }
+  }
+
+  $("stop").onclick = async () => {
+    $("stop").disabled = true;
+    try { show(await tool("task_cancel", { task_id: taskId })); } catch {}
+  };
+
+  async function readLog() {
+    for (;;) {
+      const page = await tool("task_transcript", { task_id: taskId, cursor, detail: "tools" });
+      if (!page) return;
+      for (const ev of page.events) addEvent(ev);
+      cursor = page.next_cursor;
+      if (!page.more) return;
+    }
+  }
+
+  let lastEl = null, lastSeq = -1;
+  function addEvent(ev) {
+    const log = $("log");
+    const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+    let el = ev.seq === lastSeq ? lastEl : null;
+    if (!el) { el = document.createElement("div"); log.appendChild(el); }
+    el.className = "ev " + ev.kind;
+    const label = { prompt: "Prompt: ", tool_call: "▸ ", tool_update: "  ", permission: "? " }[ev.kind] || "";
+    const parts = [ev.title, ev.status && ev.kind !== "tool_call" ? "(" + ev.status + ")" : "", ev.text].filter(Boolean);
+    el.textContent = label + parts.join(" ");
+    lastEl = el; lastSeq = ev.seq;
+    if (atBottom) log.scrollTop = log.scrollHeight;
+  }
+
+  async function poll() {
+    polling = true;
+    for (;;) {
+      try {
+        await readLog();
+        const d = await tool("task_wait", { task_id: taskId, timeout_seconds: 0 });
+        if (d) show(d);
+        if (d && d.state !== "running" && d.state !== "waiting") { await readLog(); break; }
+      } catch (e) { $("elapsed").textContent = "(" + e.message + ")"; }
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+    polling = false;
+  }
+
+  function size() {
+    notify("ui/notifications/size-changed", { width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight });
+  }
+
+  request("ui/initialize", { protocolVersion: "2026-01-26", appInfo: { name: "actp task", version: "1" }, appCapabilities: {} })
+    .then((r) => { theme(r && r.hostContext); notify("ui/notifications/initialized", {}); })
+    .catch(() => notify("ui/notifications/initialized", {}));
+})();
+</script>
+</body>
+</html>
