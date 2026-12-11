@@ -411,6 +411,7 @@ One app with a server section and a remotes section.
 
 ## 7. Room for later
 
+- **MCP door** so MCP clients can use remote agents: draft spec in [`mcp.md`](mcp.md).
 - **Official ACP web transport** as an extra door on the server, so third-party clients connect without the bridge. Possibly also as the internal wire, once stable.
 - **Go client package** for apps that want actp in-process instead of spawning the bridge. Public only once its API is settled.
 - **Load balancing and failover** in the bridge: a saved remote can list several servers.
