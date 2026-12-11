@@ -63,6 +63,8 @@ The list is small and generic. There is no tool per agent: that fills the caller
 
 **Keep results short.** `task_wait` returns only the final agent message, `stopReason`, and a summary: files changed, number of tool calls, time taken. The full stream is in `task_transcript`, paged.
 
+**Instructions for agents.** `skills/actp/SKILL.md` is an Agent Skill that teaches a calling agent how to use these tools: picking an agent and workspace, writing a prompt that stands alone, polling, follow-ups, `waiting`, and errors. `actp mcp` also sends a short version as the MCP `instructions` field in its `initialize` answer, for hosts that do not load skills. When the tools change, both change with them.
+
 ## 5. Permission prompts
 
 If the model that sent a job can approve that job's actions, the approval means nothing. So the calling model never approves.
