@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>actp – ACP over HTTP</title>
-<meta name="description" content="Run coding agents on one machine, use them from anywhere. actp lets any ACP client use Claude Code, Codex, Droid or Pi running on another machine, as if it were local.">
+<meta name="description" content="Run coding agents on one machine, use them from anywhere. actp lets any ACP client use Claude Code, Codex, Droid or Pi running on another machine, as if it were local. MCP clients can hand them tasks too.">
 <meta property="og:title" content="actp – ACP over HTTP">
 <meta property="og:description" content="Run coding agents on one machine, use them from anywhere.">
 <meta property="og:image" content="icon.png">
@@ -86,7 +86,7 @@ footer { max-width: 760px; margin: 0 auto; padding: 32px 20px 48px; color: var(-
     <img src="icon.png" alt="" width="88" height="88">
     <h1>actp</h1>
     <p class="tagline">ACP over HTTP</p>
-    <p class="lead">Run coding agents on one machine, use them from anywhere. Any ACP client can use Claude Code, Codex, Droid or Pi on another machine, as if it were local.</p>
+    <p class="lead">Run coding agents on one machine, use them from anywhere. Any ACP client can use Claude Code, Codex, Droid or Pi on another machine, as if it were local. MCP clients can hand them tasks too.</p>
     <div class="buttons">
       <a class="btn primary" href="https://github.com/varops/actp/releases/latest">Download</a>
       <a class="btn" href="https://github.com/varops/actp">GitHub</a>
@@ -169,6 +169,17 @@ actp serve</code></pre>
     </div>
   </div>
 
+  <h2>Use it from an MCP client</h2>
+  <p class="sub">Some apps don&rsquo;t speak ACP, but most speak MCP. <code>actp mcp</code> lets them hand a task to a remote agent: a bot can ask Claude Code to fix a bug, and Claude Code can ask Codex to review it.</p>
+  <pre><code>claude mcp add actp -- actp mcp
+codex mcp add actp -- actp mcp</code></pre>
+  <div class="grid" style="margin-top:18px">
+    <div class="card"><h3>Tasks run in the background</h3><p><code>task_start</code> returns a task id right away. The caller checks back with <code>task_wait</code>, or stops the task with <code>task_cancel</code>.</p></div>
+    <div class="card"><h3>You decide on permissions</h3><p>Refuse every request, allow every request, or forward each one to the person in the MCP client.</p></div>
+    <div class="card"><h3>A live view in the chat</h3><p>Clients that support MCP Apps show the task as it runs, with buttons to answer the agent&rsquo;s questions.</p></div>
+    <div class="card"><h3>A ping when it&rsquo;s done</h3><p>Pass a webhook URL and actp calls it when a task is done or needs input. It sends only the event and the task id, signed.</p></div>
+  </div>
+  <p class="note">A ready-made <a href="https://github.com/varops/actp/blob/main/skills/actp/SKILL.md">skill</a> teaches agents how to use these tools. The <a href="https://github.com/varops/actp/blob/main/docs/mcp.md">MCP docs</a> have the details.</p>
   <h2>Works with</h2>
   <p class="sub">Any agent that speaks ACP over stdio, with ready-made settings for these:</p>
   <div class="chips">
