@@ -162,6 +162,7 @@ func (d *Dashboard) Handler() http.Handler {
 	mux.HandleFunc("GET /api/setup", d.setupInfo)
 	mux.HandleFunc("PUT /api/server/folders", d.setFolders)
 	mux.HandleFunc("PUT /api/server/agents", d.setAgents)
+	mux.HandleFunc("PUT /api/mcp", d.setMCP)
 	mux.HandleFunc("DELETE /api/tokens/{name}", d.revokeToken)
 	mux.HandleFunc("GET /api/remotes/{name}/agents", d.remoteAgents)
 	mux.HandleFunc("PUT /api/remotes/{name}", d.updateRemote)
@@ -190,6 +191,8 @@ type statusResponse struct {
 	// CLI says whether an actp command is on the PATH, and whether it is this one.
 	CLI      cliinstall.Status `json:"cli"`
 	Features features          `json:"features"`
+	// MCP is the `mcp:` section, for `actp mcp`.
+	MCP config.MCPSettings `json:"mcp"`
 }
 
 type features struct {
@@ -249,6 +252,10 @@ func (d *Dashboard) status(w http.ResponseWriter, r *http.Request) {
 		Features: features{Terminal: d.opts.Terminal && terminal.Supported, Installer: d.opts.Installer != nil, Password: d.login != nil}}
 	for _, r := range cfg.Remotes {
 		resp.Remotes = append(resp.Remotes, remoteView{Name: r.Name, URL: r.URL})
+	}
+	resp.MCP = config.MCPSettings{Agents: cfg.MCP.Agents, Permissions: cfg.MCP.Permissions, MaxConcurrent: cfg.MCP.MaxConcurrent, MaxDepth: cfg.MCP.MaxDepth, Webhooks: cfg.MCP.Webhooks == nil || *cfg.MCP.Webhooks}
+	if resp.MCP.Agents == nil {
+		resp.MCP.Agents = []string{}
 	}
 	if srv := d.server(); srv != nil {
 		sc := srv.Config()

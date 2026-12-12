@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/goccy/go-yaml"
 	"github.com/goccy/go-yaml/parser"
@@ -135,6 +136,92 @@ func mapValue(m yaml.MapSlice, key string) any {
 		if k, _ := it.Key.(string); k == key {
 			return it.Value
 		}
+	}
+	return nil
+}
+
+// MCPSettings are the `mcp:` keys the dashboard edits.
+type MCPSettings struct {
+	Agents        []string `json:"agents"`
+	Permissions   string   `json:"permissions"`
+	MaxConcurrent int      `json:"maxConcurrent"`
+	MaxDepth      int      `json:"maxDepth"`
+	Webhooks      bool     `json:"webhooks"`
+}
+
+// SetMCP writes the dashboard's `mcp:` keys into the config file and keeps
+// every other key, in that section and elsewhere, as it was. A missing file
+// is created. If the result does not load, the file is put back.
+func SetMCP(path string, m MCPSettings) error {
+	old, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		old, err = []byte(fmt.Sprintf("version: %d\n", CurrentVersion)), nil
+	}
+	if err != nil {
+		return err
+	}
+	f, err := parser.ParseBytes(old, parser.ParseComments)
+	if err != nil {
+		return err
+	}
+	// Start from what the section holds now, so keys the page does not show stay.
+	var section yaml.MapSlice
+	p, _ := yaml.PathString("$.mcp")
+	if err := p.Read(bytes.NewReader(old), &section); err != nil && !errors.Is(err, yaml.ErrNotFoundNode) {
+		return err
+	}
+	agents := m.Agents
+	if agents == nil {
+		agents = []string{}
+	}
+	set := map[string]any{"agents": agents, "permissions": m.Permissions, "max_concurrent": m.MaxConcurrent, "max_depth": m.MaxDepth, "webhooks": m.Webhooks}
+	order := []string{"agents", "permissions", "max_concurrent", "max_depth", "webhooks"}
+	for i := range section {
+		if k, ok := section[i].Key.(string); ok {
+			if v, ok := set[k]; ok {
+				section[i].Value = v
+				delete(set, k)
+			}
+		}
+	}
+	for _, k := range order {
+		if v, ok := set[k]; ok {
+			section = append(section, yaml.MapItem{Key: k, Value: v})
+		}
+	}
+	if _, err := p.FilterFile(f); err == nil {
+		block, err := yaml.Marshal(section)
+		if err != nil {
+			return err
+		}
+		if err := p.ReplaceWithReader(f, bytes.NewReader(block)); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, yaml.ErrNotFoundNode) {
+		return err
+	} else {
+		merge, err := yaml.Marshal(yaml.MapSlice{{Key: "mcp", Value: section}})
+		if err != nil {
+			return err
+		}
+		root, _ := yaml.PathString("$")
+		if err := root.MergeFromReader(f, bytes.NewReader(merge)); err != nil {
+			return err
+		}
+	}
+	next := []byte(f.String())
+	if len(next) > 0 && next[len(next)-1] != '\n' {
+		next = append(next, '\n')
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, next, 0o600); err != nil {
+		return err
+	}
+	if _, err := Load(path); err != nil {
+		_ = os.WriteFile(path, old, 0o600)
+		return fmt.Errorf("the change would break the config, so nothing was changed: %w", err)
 	}
 	return nil
 }

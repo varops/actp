@@ -127,3 +127,39 @@ func TestKeepSessionMetaRefusesClaudeCode(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestMCPSection(t *testing.T) {
+	cfg, err := Parse([]byte("version: 1\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := cfg.MCP
+	if m.Permissions != "auto_deny" || m.MaxConcurrent != 4 || m.MaxDepth != 2 || time.Duration(m.DefaultWait) != 50*time.Second || m.Webhooks != nil {
+		t.Fatalf("defaults: %+v", m)
+	}
+	cfg, err = Parse([]byte("mcp:\n  permissions: app\n  agents: [claude@box]\n  webhooks: false\n  webhook_hosts: [hooks.example.com]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Validate(); err != nil || cfg.MCP.Permissions != "app" || *cfg.MCP.Webhooks {
+		t.Fatalf("parsed: %+v %v", cfg.MCP, err)
+	}
+	for _, bad := range []string{"mcp:\n  permissions: caller\n", "mcp:\n  agents: [claude]\n"} {
+		cfg, err := Parse([]byte(bad))
+		if err == nil {
+			err = cfg.Validate()
+		}
+		if err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
+func TestDepth(t *testing.T) {
+	for v, want := range map[string]int{"": 0, "2": 2, "-1": 0, "x": 0} {
+		t.Setenv(DepthEnv, v)
+		if got := Depth(); got != want {
+			t.Errorf("Depth with %q = %d, want %d", v, got, want)
+		}
+	}
+}
