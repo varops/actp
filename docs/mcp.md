@@ -1,6 +1,6 @@
 # actp MCP door
 
-Status: phase 1 is built in Go (`actp mcp`, `internal/mcp`). Phase 2 is not built yet. Section 12 lists what phase 1 leaves out.
+Status: phase 1 is built in Go (`actp mcp`, `internal/mcp`). Phase 2 is not built yet. Section 13 lists what phase 1 leaves out.
 
 > This adds an MCP interface to actp, so MCP clients can use remote agents. ACP stays exactly as it is. Bridge clients keep the full ACP stream; the MCP door is a second way in, with less detail.
 
@@ -36,7 +36,7 @@ An agent turn can take 20 minutes. Many MCP clients give up on a tool call after
 - `task_start` returns a `task_id` at once. With `wait_seconds`, it waits that long first, and returns the result inline when the turn ends in time.
 - `task_wait` blocks for up to `timeout_seconds` (default `default_wait`) and returns as soon as the state changes: the turn ends, or it starts or stops waiting for a person. Otherwise it returns `running` with a short progress note. `task_start` with `wait_seconds` follows the same rule.
 - A caller can also pass a `webhook` and get a ping when the task ends (section 6).
-- MCP's task-augmented tool calls are not supported yet (section 12). The start and wait tools work everywhere.
+- MCP's task-augmented tool calls are not supported yet (section 13). The start and wait tools work everywhere.
 
 Task states: `running`, `waiting`, `done`, `failed`, `cancelled`.
 
@@ -80,6 +80,8 @@ If the model that sent a job can approve that job's actions, the approval means 
 
 Every decision shows in the task transcript as a `permission` event, with the mode that made it. While a prompt waits, the task state is `waiting`. A prompt nobody answers within `prompt_timeout` is answered with `cancelled`, so the task does not hang. One prompt waits at a time per session; others queue behind it.
 
+**The agent only asks when its mode asks.** A session can start in a mode that asks for nothing, picked by the agent host's own settings: Claude Code reads `permissions.defaultMode`, and `auto` and `acceptEdits` are in the server's default `allowed_modes`. Then no prompt reaches `actp mcp`, whatever `mcp.permissions` says. To be sure prompts come through, pass `mode: "default"` to `task_start`, or narrow the agent's `allowed_modes` on the server.
+
 In `forward` mode, the elicitation form has one field, `decision`, whose values are the agent's option ids (`enum`, with the option names in `enumNames`). Accept picks that option, decline picks the deny option, and cancel answers `cancelled`.
 
 ## 6. Webhooks
@@ -121,7 +123,7 @@ The app is one self-contained HTML file, built into the binary, with no outside 
 
 Claude → Codex → Claude → … is now possible. Guards:
 
-- **Depth.** `actp mcp` refuses to start a task when its `ACTP_DEPTH` is at `max_depth` (default 2). `actp serve` starts its agents with `ACTP_DEPTH` set to its own value plus 1, so an agent that runs `actp mcp` is one step deeper than the server. This catches a loop through one server. It does not yet add up across servers: the depth of the caller does not travel on the wire (section 11).
+- **Depth.** `actp mcp` refuses to start a task when its `ACTP_DEPTH` is at `max_depth` (default 2). `actp serve` starts its agents with `ACTP_DEPTH` set to its own value plus 1, so an agent that runs `actp mcp` is one step deeper than the server. This catches a loop through one server. It does not yet add up across servers: the depth of the caller does not travel on the wire (section 12).
 - **Concurrency.** `max_concurrent` running tasks per `actp mcp` process.
 - **Server limits.** The usual per-token `max_links` and token scope (agents, workspaces, `mcp_servers`) apply unchanged. The MCP door gets nothing a bridge client with the same token could not get.
 
@@ -161,14 +163,18 @@ tokens:
     webhook_hosts: [hooks.example.com]   # empty: any public HTTPS host
 ```
 
-## 11. Open points
+## 11. Setting it up in the app
+
+The dashboard's **Use remote agents** tab has an **MCP clients** section: copy buttons for Claude Code, Codex and a JSON config (with the full path to `actp`), and a form for `mcp.permissions`, the agents offered, tasks at once, the depth limit and webhooks. It writes the `mcp:` section of the config file and keeps every other key. MCP clients pick up a change when they next start `actp mcp`.
+
+## 12. Open points
 
 - **Depth across servers.** Carry the caller's depth on the wire (a field on link open), so the server can start agents at the caller's depth plus 1, not its own.
 - **Progress notifications.** Streaming partial output as MCP progress. Easy to add, but clients handle it unevenly.
 - **OAuth** for the phase 2 endpoint, so claude.ai and ChatGPT connectors work without pasting a token.
 - **Budgets.** Spending or time caps per task and per token (see "Room for later" in `design.md`).
 
-## 12. What phase 1 leaves out
+## 13. What phase 1 leaves out
 
 - MCP task-augmented tool calls. The start and wait tools cover the same need.
 - Modes and models in `agents_list`: the server's agent list does not carry them yet. `task_start` still takes `mode` and `model`, and the agent refuses what it does not offer.

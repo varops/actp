@@ -52,7 +52,8 @@ type task struct {
 	err       string
 	message   strings.Builder
 	toolCalls map[string]bool
-	files     map[string]bool
+	files     map[string]map[string]bool // tool call id → paths it touches
+	failed    map[string]bool            // tool calls that failed: their files do not count
 	lastTool  string
 	events    []event
 	dropped   int // events dropped from the front
@@ -90,7 +91,7 @@ type option struct {
 func newTask(id string, s *session, prompt string) *task {
 	t := &task{
 		id: id, sess: s, agent: s.agent, workspace: s.workspace, state: stateRunning,
-		started: time.Now(), toolCalls: map[string]bool{}, files: map[string]bool{},
+		started: time.Now(), toolCalls: map[string]bool{}, files: map[string]map[string]bool{}, failed: map[string]bool{},
 		changed: make(chan struct{}),
 	}
 	t.add(event{Kind: "prompt", Text: prompt})
@@ -178,15 +179,26 @@ func (t *task) update(raw json.RawMessage) {
 		if u.Title != "" {
 			t.lastTool = u.Title
 		}
-		for _, p := range diffPaths(u.Content) {
-			t.files[p] = true
-		}
+		paths := diffPaths(u.Content)
 		if u.ToolKnd == "edit" || u.ToolKnd == "delete" || u.ToolKnd == "move" {
 			for _, l := range u.Locs {
-				if l.Path != "" {
-					t.files[l.Path] = true
-				}
+				paths = append(paths, l.Path)
 			}
+		}
+		for _, p := range paths {
+			if p == "" {
+				continue
+			}
+			if t.files[u.ID] == nil {
+				t.files[u.ID] = map[string]bool{}
+			}
+			t.files[u.ID][p] = true
+		}
+		switch u.Status {
+		case "failed":
+			t.failed[u.ID] = true // a refused edit sends its diff before the prompt
+		case "completed":
+			delete(t.failed, u.ID)
 		}
 		if kind == "tool_update" && u.Title == "" && u.Status == "" {
 			return // content only: in the files list, not worth a line
@@ -265,9 +277,18 @@ func (t *task) snapshot() snapshot {
 			msg = "…(cut; the start is in task_transcript)\n" + msg[len(msg)-maxMessageText:]
 		}
 		s.Message = msg
-		files := make([]string, 0, len(t.files))
-		for f := range t.files {
-			files = append(files, f)
+		seen := map[string]bool{}
+		files := []string{}
+		for id, paths := range t.files {
+			if t.failed[id] {
+				continue
+			}
+			for f := range paths {
+				if !seen[f] {
+					seen[f] = true
+					files = append(files, f)
+				}
+			}
 		}
 		sort.Strings(files)
 		s.Summary = &summary{FilesChanged: files, ToolCalls: len(t.toolCalls), Duration: s.Elapsed}

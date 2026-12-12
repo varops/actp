@@ -83,3 +83,41 @@ func TestSetPresetEnabledAddsMissingList(t *testing.T) {
 		t.Fatalf("comment lost:\n%s", b)
 	}
 }
+
+func TestSetMCP(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "actp.yaml")
+	// A missing file is created.
+	if err := SetMCP(path, MCPSettings{Permissions: "forward", MaxConcurrent: 3, MaxDepth: 1, Webhooks: true}); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil || cfg.MCP.Permissions != "forward" || cfg.MCP.MaxDepth != 1 || !*cfg.MCP.Webhooks {
+		t.Fatalf("new file: %+v %v", cfg, err)
+	}
+	// Keys the page does not edit, comments and other sections stay.
+	orig := "version: 1\n# my remotes\nremotes_file: " + filepath.Join(dir, "r.yaml") + "\nmcp:\n  default_wait: 30s # short\n  permissions: auto_deny\n"
+	if err := os.WriteFile(path, []byte(orig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetMCP(path, MCPSettings{Agents: []string{"claude@box"}, Permissions: "app", MaxConcurrent: 4, MaxDepth: 2, Webhooks: false}); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(path)
+	for _, want := range []string{"# my remotes", "default_wait: 30s", "permissions: app", "claude@box", "webhooks: false"} {
+		if !strings.Contains(string(data), want) {
+			t.Fatalf("missing %q in:\n%s", want, data)
+		}
+	}
+	cfg, err = Load(path)
+	if err != nil || cfg.MCP.Permissions != "app" || cfg.MCP.DefaultWait.D().Seconds() != 30 {
+		t.Fatalf("reload: %+v %v", cfg.MCP, err)
+	}
+	// A bad value is refused and the file stays as it was.
+	if err := SetMCP(path, MCPSettings{Permissions: "caller"}); err == nil {
+		t.Fatal("bad permissions accepted")
+	}
+	if after, _ := os.ReadFile(path); string(after) != string(data) {
+		t.Fatalf("file changed after a refused edit:\n%s", after)
+	}
+}
