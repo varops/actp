@@ -27,6 +27,7 @@
   .ev { padding: 6px 0; border-bottom: 1px solid var(--line); white-space: pre-wrap; word-break: break-word; }
   .ev.prompt { color: var(--muted); }
   .ev.tool_call, .ev.tool_update, .ev.permission { font-size: 12px; color: var(--muted); }
+  .ev.tool_call.failed { color: var(--bad); }
   .ev.thought { font-size: 12px; color: var(--muted); font-style: italic; }
   #summary { margin-top: 10px; font-size: 13px; }
   #summary ul { margin: 4px 0 0; padding-left: 18px; }
@@ -167,16 +168,36 @@
   }
 
   let lastEl = null, lastSeq = -1;
+  const toolRows = new Map(); // tool call id → { el, title, status }
+  const statusMark = { completed: "✓", failed: "✗", in_progress: "…", pending: "" };
+  function drawTool(row) {
+    const mark = statusMark[row.status] ?? row.status;
+    row.el.textContent = "▸ " + (row.title || "tool") + (mark ? "  " + mark : "");
+    row.el.classList.toggle("failed", row.status === "failed");
+  }
   function addEvent(ev) {
     const log = $("log");
     const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
-    let el = ev.seq === lastSeq ? lastEl : null;
-    if (!el) { el = document.createElement("div"); log.appendChild(el); }
-    el.className = "ev " + ev.kind;
-    const label = { prompt: "Prompt: ", tool_call: "▸ ", tool_update: "  ", permission: "? " }[ev.kind] || "";
-    const parts = [ev.title, ev.status && ev.kind !== "tool_call" ? "(" + ev.status + ")" : "", ev.text].filter(Boolean);
-    el.textContent = label + parts.join(" ");
-    lastEl = el; lastSeq = ev.seq;
+    if ((ev.kind === "tool_call" || ev.kind === "tool_update") && ev.tool_call_id) {
+      let row = toolRows.get(ev.tool_call_id);
+      if (!row) {
+        row = { el: document.createElement("div"), title: "", status: "" };
+        row.el.className = "ev tool_call";
+        log.appendChild(row.el);
+        toolRows.set(ev.tool_call_id, row);
+      }
+      if (ev.title) row.title = ev.title;
+      if (ev.status) row.status = ev.status;
+      drawTool(row);
+      lastEl = null; lastSeq = ev.seq;
+    } else {
+      let el = ev.seq === lastSeq ? lastEl : null;
+      if (!el) { el = document.createElement("div"); log.appendChild(el); }
+      el.className = "ev " + ev.kind;
+      const label = { prompt: "Prompt: ", permission: "? " }[ev.kind] || "";
+      el.textContent = label + [ev.title, ev.text].filter(Boolean).join(" → ");
+      lastEl = el; lastSeq = ev.seq;
+    }
     if (atBottom) log.scrollTop = log.scrollHeight;
   }
 

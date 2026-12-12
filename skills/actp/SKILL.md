@@ -47,6 +47,10 @@ To continue the same conversation with the remote agent, call `task_start` again
 
 Start a new session (no `session_id`) for an unrelated task.
 
+## Modes
+
+Some agents start in a mode that asks for nothing (Claude Code in `auto` or `acceptEdits`). When the user wants to approve edits or commands, pass `mode: "default"` to `task_start`, so the agent asks and the prompts reach the user.
+
 ## When a task is `waiting`
 
 `waiting` means the remote agent needs a person to answer a question or approve an action. You cannot answer it. Depending on the setup, the person sees an Approve and Deny prompt in this app, or a question from the host.

@@ -64,6 +64,8 @@ func TestTaskUpdatesAndTranscript(t *testing.T) {
 	tk.update(json.RawMessage(`{"sessionUpdate":"tool_call","toolCallId":"c1","title":"Edit x","kind":"edit","locations":[{"path":"/w/x.go"}]}`))
 	tk.update(json.RawMessage(`{"sessionUpdate":"tool_call_update","toolCallId":"c1","content":[{"type":"diff","path":"/w/y.go"}]}`))
 	tk.update(json.RawMessage(`{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed"}`))
+	tk.update(json.RawMessage(`{"sessionUpdate":"tool_call","toolCallId":"c2","title":"Edit z","kind":"edit","content":[{"type":"diff","path":"/w/z.go"}]}`))
+	tk.update(json.RawMessage(`{"sessionUpdate":"tool_call_update","toolCallId":"c2","status":"failed"}`))
 	tk.update(chunk("agent_message_chunk", "Hello "))
 	tk.update(chunk("agent_message_chunk", "world"))
 
@@ -72,15 +74,15 @@ func TestTaskUpdatesAndTranscript(t *testing.T) {
 	for _, e := range events {
 		kinds = append(kinds, e.Kind)
 	}
-	if strings.Join(kinds, ",") != "prompt,thought,tool_call,tool_update,message" || more {
+	if strings.Join(kinds, ",") != "prompt,thought,tool_call,tool_update,tool_call,tool_update,message" || more {
 		t.Fatalf("kinds %v more %v", kinds, more)
 	}
-	if events[1].Text != "thinking more" || events[4].Text != "Hello world" {
+	if events[1].Text != "thinking more" || events[6].Text != "Hello world" {
 		t.Fatalf("chunks not merged: %+v", events)
 	}
 	// The running message may still grow, so the cursor stays on it.
-	if next != events[4].Seq {
-		t.Fatalf("next %d, want %d", next, events[4].Seq)
+	if next != events[6].Seq {
+		t.Fatalf("next %d, want %d", next, events[6].Seq)
 	}
 	tk.update(chunk("agent_message_chunk", "!"))
 	again, _, _ := tk.transcript(next, "messages")
@@ -91,10 +93,10 @@ func TestTaskUpdatesAndTranscript(t *testing.T) {
 	tk.stop = "end_turn"
 	tk.setState(stateDone)
 	snap := tk.snapshot()
-	if snap.Message != "Hello world!" || snap.Summary.ToolCalls != 1 || strings.Join(snap.Summary.FilesChanged, ",") != "/w/x.go,/w/y.go" {
+	if snap.Message != "Hello world!" || snap.Summary.ToolCalls != 2 || strings.Join(snap.Summary.FilesChanged, ",") != "/w/x.go,/w/y.go" {
 		t.Fatalf("snapshot %+v %+v", snap, snap.Summary)
 	}
-	if _, next, _ := tk.transcript(0, "full"); next != events[4].Seq+1 {
+	if _, next, _ := tk.transcript(0, "full"); next != events[6].Seq+1 {
 		t.Fatalf("an ended task still re-reads its last event: next %d", next)
 	}
 }

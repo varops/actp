@@ -189,6 +189,30 @@ main.wide { max-width: 1200px; }
       </form>
       <div id="remotes"></div>
     </section>
+    <section>
+      <h2>MCP clients</h2>
+      <p class="muted" style="margin-top:0">Agents that speak MCP (Claude Code, Codex, Cursor, bots) can hand tasks to the agents of your remotes. Add <code>actp mcp</code> to them as an MCP server. It uses the remotes above.</p>
+      <div id="mcp-cmds" class="agent-cmds"></div>
+      <form id="mcp-form">
+        <label>Permission prompts from the remote agent
+          <select name="permissions">
+            <option value="auto_deny">Deny them all (safest)</option>
+            <option value="forward">Ask the person in the MCP client</option>
+            <option value="app">Show buttons in the task view (clients with MCP Apps)</option>
+            <option value="auto_allow">Allow them all (nobody checks)</option>
+          </select>
+        </label>
+        <label>Agents to offer <input name="agents" placeholder="all agents of all remotes, or for example claude@workstation, codex@workstation"></label>
+        <div class="row">
+          <label style="flex:1">Tasks at once <input name="maxConcurrent" type="number" min="1" max="64"></label>
+          <label style="flex:1">Delegation depth <input name="maxDepth" type="number" min="1" max="10"></label>
+        </div>
+        <div class="checks"><label><input type="checkbox" name="webhooks">Allow webhooks (pings to public HTTPS addresses when a task ends or waits)</label></div>
+        <div class="row"><button class="primary" type="submit">Save</button><span class="muted" id="mcp-saved"></span></div>
+        <p class="error" id="mcp-error"></p>
+      </form>
+      <p class="muted">MCP clients pick up changes when they restart <code>actp mcp</code>. Give your agent the <a href="https://github.com/varops/actp/blob/main/skills/actp/SKILL.md" target="_blank" rel="noopener">actp skill</a> so it writes good handoffs. Details: <a href="https://github.com/varops/actp/blob/main/docs/mcp.md" target="_blank" rel="noopener">docs/mcp.md</a>.</p>
+    </section>
   </div>
 
   <div id="tab-terminal" class="hidden">
@@ -251,6 +275,7 @@ function render() {
   if (srv) renderServer(srv);
   if (!$("cli").dataset.shown || (state.cli && state.cli.current)) { renderCLI(); $("cli").dataset.shown = "1"; }
   renderRemotes();
+  renderMCP();
 }
 
 function renderServer(srv) {
@@ -327,6 +352,40 @@ function renderRemotes() {
       <div class="row"><button data-agents="${esc(r.name)}">${info && info !== "loading" ? "Refresh" : "Show agents"}</button><button data-edit-remote="${esc(r.name)}" data-url="${esc(r.url)}">Edit</button><button class="danger" data-remove="${esc(r.name)}">Remove</button></div></div>${body}</section>`;
   }).join("") || `<p class="muted">No remote servers yet. Add one with the URL and the token its owner created for you.</p>`;
 }
+
+function renderMCP() {
+  const claude = `claude mcp add actp -- ${quote(state.actpPath)} mcp`;
+  const codex = `codex mcp add actp -- ${quote(state.actpPath)} mcp`;
+  const json = JSON.stringify({ mcpServers: { actp: { command: state.actpPath, args: ["mcp"] } } }, null, 2); // full path: apps started from Finder may not see your shell PATH
+  $("mcp-cmds").innerHTML = `<div class="code">${esc(claude)}</div>
+    <div class="row"><button data-copy="${esc(claude)}">Copy for Claude Code</button><button data-copy="${esc(codex)}">Copy for Codex</button><button data-copy="${esc(json)}">Copy as JSON</button></div>`;
+  const f = $("mcp-form"), m = state.mcp || {};
+  if (f.dataset.dirty) return; // do not overwrite what the user is typing
+  f.permissions.value = m.permissions || "auto_deny";
+  f.agents.value = (m.agents || []).join(", ");
+  f.maxConcurrent.value = m.maxConcurrent || 4;
+  f.maxDepth.value = m.maxDepth || 2;
+  f.webhooks.checked = m.webhooks !== false;
+}
+
+$("mcp-form").oninput = () => { $("mcp-form").dataset.dirty = "1"; $("mcp-saved").textContent = ""; };
+$("mcp-form").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const f = ev.target;
+  $("mcp-error").textContent = "";
+  try {
+    await api("PUT", "/api/mcp", {
+      permissions: f.permissions.value,
+      agents: f.agents.value.split(/[\s,]+/).filter(Boolean),
+      maxConcurrent: Number(f.maxConcurrent.value),
+      maxDepth: Number(f.maxDepth.value),
+      webhooks: f.webhooks.checked,
+    });
+    delete f.dataset.dirty;
+    $("mcp-saved").textContent = "Saved.";
+    refresh();
+  } catch (e) { $("mcp-error").textContent = e.message; }
+};
 
 async function loadSetup() {
   if (setupInfo) return setupInfo;
