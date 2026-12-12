@@ -123,7 +123,7 @@ The app is one self-contained HTML file, built into the binary, with no outside 
 
 Claude → Codex → Claude → … is now possible. Guards:
 
-- **Depth.** `actp mcp` refuses to start a task when its `ACTP_DEPTH` is at `max_depth` (default 2). `actp serve` starts its agents with `ACTP_DEPTH` set to its own value plus 1, so an agent that runs `actp mcp` is one step deeper than the server. This catches a loop through one server. It does not yet add up across servers: the depth of the caller does not travel on the wire (section 12).
+- **Depth.** `actp mcp` refuses to start a task when its `ACTP_DEPTH` is at `max_depth` (default 2). `actp serve` starts its agents with `ACTP_DEPTH` set to its own value plus 1, so an agent that runs `actp mcp` is one step deeper than the server. Through one server the count stops at 1: the server starts every agent at its own depth plus 1, whoever asked. So `max_depth: 1` on a server stops its agents from delegating at all, while the default 2 only bites when servers are themselves started by agents. A real count needs the caller's depth on the wire (section 12).
 - **Concurrency.** `max_concurrent` running tasks per `actp mcp` process.
 - **Server limits.** The usual per-token `max_links` and token scope (agents, workspaces, `mcp_servers`) apply unchanged. The MCP door gets nothing a bridge client with the same token could not get.
 
