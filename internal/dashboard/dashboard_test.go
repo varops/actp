@@ -335,3 +335,31 @@ func TestRemoteWithNoServerExplainsWhy(t *testing.T) {
 		t.Fatalf("after update: %d %s", code, out)
 	}
 }
+
+func TestMCPSettings(t *testing.T) {
+	d, c, cfgPath := setup(t)
+	base := "http://" + d.addr
+	do(t, c, "GET", d.URL(), "", false)
+	if code, body := do(t, c, "GET", base+"/api/status", "", false); code != 200 || !strings.Contains(body, `"mcp":{"agents":[],"permissions":"auto_deny","maxConcurrent":4,"maxDepth":2,"webhooks":true}`) {
+		t.Fatalf("status: %d %s", code, body)
+	}
+	body := `{"agents":["claude@box"," "],"permissions":"forward","maxConcurrent":2,"maxDepth":1,"webhooks":false}`
+	if code, out := do(t, c, "PUT", base+"/api/mcp", body, false); code == 200 {
+		t.Fatalf("a write without the dashboard header was accepted: %s", out)
+	}
+	if code, out := do(t, c, "PUT", base+"/api/mcp", body, true); code != 200 {
+		t.Fatalf("save: %d %s", code, out)
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := cfg.MCP; m.Permissions != "forward" || len(m.Agents) != 1 || m.Agents[0] != "claude@box" || m.MaxDepth != 1 || *m.Webhooks || cfg.Server.Workspace("site") == nil {
+		t.Fatalf("saved: %+v", m)
+	}
+	for _, bad := range []string{`{"permissions":"caller","maxConcurrent":1,"maxDepth":1}`, `{"permissions":"forward","maxConcurrent":0,"maxDepth":1}`, `{"agents":["claude"],"permissions":"forward","maxConcurrent":1,"maxDepth":1}`, `{"bogus":1}`} {
+		if code, _ := do(t, c, "PUT", base+"/api/mcp", bad, true); code != 400 {
+			t.Fatalf("%s: got %d", bad, code)
+		}
+	}
+}

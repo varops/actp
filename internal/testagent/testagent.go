@@ -352,6 +352,13 @@ func (a *agent) prompt(m *jsonrpc.Message) {
 		reply(caps)
 	case "cwd":
 		reply(s.Cwd)
+	case "edit":
+		a.update(s.ID, map[string]any{"sessionUpdate": "tool_call", "toolCallId": "e1", "title": "Edit " + arg, "kind": "edit", "status": "pending"})
+		a.update(s.ID, map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "e1", "status": "completed",
+			"content": []any{map[string]any{"type": "diff", "path": arg, "oldText": "a", "newText": "b"}}})
+		reply("edited " + arg)
+	case "depth":
+		reply("depth: " + os.Getenv("ACTP_DEPTH"))
 	case "mcp":
 		reply(string(s.MCPServers))
 	case "mode":
@@ -422,6 +429,11 @@ func (a *agent) prompt(m *jsonrpc.Message) {
 	a.mu.Unlock()
 	a.save(s)
 	a.send(jsonrpc.NewResult(m.ID, map[string]any{"stopReason": stop}))
+}
+
+func (a *agent) update(sessionID string, update map[string]any) {
+	n, _ := jsonrpc.NewNotification("session/update", map[string]any{"sessionId": sessionID, "update": update})
+	a.send(n)
 }
 
 func (a *agent) chunk(sessionID, text string) {

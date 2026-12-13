@@ -299,3 +299,31 @@ func (d *Dashboard) updateRemote(w http.ResponseWriter, r *http.Request) {
 	}
 	writeErr(w, http.StatusNotFound, fmt.Errorf("no saved remote %q (remotes in the config file are edited there)", name))
 }
+
+// setMCP saves the `mcp:` settings that `actp mcp` reads when an MCP client
+// starts it. Running `actp mcp` processes keep the old ones until they restart.
+func (d *Dashboard) setMCP(w http.ResponseWriter, r *http.Request) {
+	var req config.MCPSettings
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	var agents []string
+	for _, a := range req.Agents {
+		if a = strings.TrimSpace(a); a != "" {
+			agents = append(agents, a)
+		}
+	}
+	req.Agents = agents
+	if req.MaxConcurrent < 1 || req.MaxConcurrent > 64 || req.MaxDepth < 1 || req.MaxDepth > 10 {
+		writeErr(w, http.StatusBadRequest, errors.New("tasks at once must be 1–64 and depth 1–10"))
+		return
+	}
+	if err := config.SetMCP(d.opts.ConfigFile, req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
